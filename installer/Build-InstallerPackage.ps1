@@ -3,6 +3,7 @@
 param(
     [switch]$SkipBuild,
     [switch]$SkipSetupExe,
+    [switch]$VersionedSetup,
     [string]$CertificateThumbprint,
     [string]$CertificatePath,
     [string]$CertificatePassword,
@@ -18,6 +19,10 @@ $DistDir = Join-Path $Root "dist"
 $StageDir = Join-Path $DistDir "DistControl-Installer"
 $ZipPath = Join-Path $DistDir "DistControl-Installer.zip"
 $SetupExePath = Join-Path $DistDir "DistControl-Setup.exe"
+if ($VersionedSetup) {
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $ReleaseDir 'DistControl.exe')).FileVersion
+    $SetupExePath = Join-Path $DistDir "DistControl-Setup-$version.exe"
+}
 $SetupStubPath = Join-Path $DistDir "DistControl-Setup.stub.exe"
 $SetupSourcePath = Join-Path $PSScriptRoot "SetupBootstrapper.cs"
 $SetupDefaultsSourcePath = Join-Path $DistDir "SetupDefaults.generated.cs"
@@ -295,6 +300,9 @@ foreach ($relative in @(
 Copy-IntoStageAs (Join-Path $Root "installer\Client-README.md") "README.md"
 
 Copy-IntoStageAs $UninstallExePath "Uninstall-DistControl.exe"
+& (Join-Path $Root "server\Build-ServerPackage.ps1") -SkipBuild
+Copy-IntoStageAs (Join-Path $DistDir 'DistControl-Server-Setup.exe') 'DistControl-Server-Setup.exe'
+Copy-IntoStage 'build\central\DistControl.CentralAdmin.exe'
 
 Assert-VirtualHereDriverPackage
 foreach ($name in @("vhusb3hc.inf", "vhusb3hc.sys", "vhusb3hc.cat")) {

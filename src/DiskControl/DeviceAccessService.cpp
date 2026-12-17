@@ -316,10 +316,31 @@ DeviceViewModel loadCurrentDevice(
     const IpcClient& ipc,
     const DeviceViewModel& device,
     unsigned long timeoutMs) {
-    ParsedDevice current = toParsedDevice(device);
+    ParsedDevice current;
+    current.endpoint = device.endpoint;
+    current.serverAddress = device.serverAddress;
     const std::wstring response = ipc.issueCommand(L"DEVICE INFO," + current.endpoint, timeoutMs);
     throwIfCommandFailed(response, "DEVICE INFO");
     DeviceParser::applyDeviceInfo(current, response);
+    // Control operations need fresh identity AND ownership. A partial reply
+    // must not inherit stale fields from the UI or mean that a token is free.
+    if (current.product.empty() || current.inUseBy.empty()) {
+        throw std::runtime_error("DEVICE INFO response is incomplete; cannot verify token identity or owner.");
+    }
+    const auto infoUsage = DeviceParser::parseUsage(current.inUseBy, PolicyManager::currentUserName());
+    if (!infoUsage.isFree && infoUsage.userText.empty()) {
+        // Some service builds report SYSTEM in INFO while LIST names the real
+        // owner. Corroborate with a NEW LIST, never with the old displayed row.
+        const std::wstring listResponse = ipc.issueCommand(L"LIST", timeoutMs);
+        throwIfCommandFailed(listResponse, "LIST");
+        for (const auto& listed : DeviceParser::parseList(listResponse)) {
+            if (!equalsIgnoreCase(listed.endpoint, current.endpoint) || listed.inUseBy.empty()) continue;
+            const auto listedUsage = DeviceParser::parseUsage(listed.inUseBy, PolicyManager::currentUserName());
+            if (!listedUsage.isFree && (!listedUsage.userText.empty() || listedUsage.isUsedByCurrentUser))
+                current.inUseBy = listed.inUseBy;
+            break;
+        }
+    }
     DeviceViewModel result = toViewModel(current, device.allowed, device.usageStartedAt);
     result.vpnProfileId = device.vpnProfileId;
     result.vpnProfileDisplay = device.vpnProfileDisplay;
@@ -443,6 +464,10 @@ bool equalsIgnoreCase(const std::wstring& left, const std::wstring& right) {
 bool isPotentiallyAllowedByRules(const ParsedDevice& device, const std::vector<DeviceRule>& rules) {
     for (const DeviceRule& rule : rules) {
         if (!rule.serial.empty() && (device.serial.empty() || !equalsIgnoreCase(rule.serial, device.serial))) continue;
+        if (!rule.hubIp.empty()) {
+            if (PolicyManager::isAllowedByRules(device, { rule })) return true;
+            continue;
+        }
         if (!equalsIgnoreCase(rule.endpoint, device.endpoint)) {
             continue;
         }
@@ -535,12 +560,13 @@ DeviceViewModel confirmDeviceStateAfterCommand(
             const DeviceUsageInfo usage =
                 DeviceParser::parseUsage(current.inUseBy,
                     userName.empty() ? PolicyManager::currentUserName() : userName);
+            const bool ownedHere = DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName());
             trace.step(L"Контроль DEVICE INFO после команды, попытка " + std::to_wstring(attempt) +
                 L": состояние «" + current.statusText + L"».");
-            if (expectOwned && usage.isUsedByCurrentUser) {
+            if (expectOwned && ownedHere) {
                 return current;
             }
-            if (!expectOwned && !usage.isUsedByCurrentUser) {
+            if (!expectOwned && !ownedHere) {
                 return current;
             }
             if (expectOwned && !usage.isFree) {
@@ -673,6 +699,14 @@ void prepareVpnForTokenConnection(
             continue;
         }
 
+        if (candidateView.serverAddress.empty() && std::any_of(rules.begin(), rules.end(),
+                [](const DeviceRule& rule) { return !rule.hubIp.empty(); })) {
+            const auto hub = candidate.endpoint.substr(0, candidate.endpoint.rfind(L'.'));
+            const auto info = ipc.issueCommand(L"SERVER INFO," + hub, kVpnRecoveryCommandTimeoutMs);
+            throwIfCommandFailed(info, "SERVER INFO");
+            candidateView.serverAddress = DeviceParser::parseServerAddress(info);
+            if (candidateView.serverAddress.empty()) throw std::runtime_error("Cannot verify active USB hub IP.");
+        }
         const std::wstring activeProfileId = vpnProfileIdForDevice(toParsedDevice(candidateView), rules);
         if (usesSameVpn(activeProfileId, targetProfile.id, policy.vpnProfiles())) {
             continue;
@@ -928,7 +962,7 @@ std::wstring DeviceAccessService::useDevice(
             verified.statusText + L".");
         const DeviceUsageInfo verifiedUsage =
             DeviceParser::parseUsage(verified.inUseBy, PolicyManager::currentUserName());
-        if (verifiedUsage.isUsedByCurrentUser) {
+        if (DeviceParser::isLocalUsage(verifiedUsage, UsageStateStore::currentComputerName())) {
             trace.step(L"Токен уже подключён текущим пользователем. Повторная команда USE не требуется.");
             return L"Токен уже подключён вами.";
         }
@@ -1015,7 +1049,7 @@ std::wstring DeviceAccessService::useDevice(
                 verified = waitForDeviceAfterVpn(policy, verified, trace);
                 const DeviceUsageInfo usage =
                     DeviceParser::parseUsage(verified.inUseBy, PolicyManager::currentUserName());
-                if (usage.isUsedByCurrentUser) {
+                if (DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName())) {
                     response = L"OK";
                     AuditLogger::logDeviceAction(
                         L"USE RECOVERY",
@@ -1139,7 +1173,6 @@ std::wstring DeviceAccessService::stopUsingOwnedDevice(
         if (progress) progress(1, 5, L"Проверяем выбранный токен и его владельца");
         PolicyManager policy;
         IpcClient ipc(policy.pipeName());
-        ParsedDevice current = toParsedDevice(device);
         AuditLogger::logDeviceAction(
             L"STOP OWN VERIFY",
             device,
@@ -1147,11 +1180,9 @@ std::wstring DeviceAccessService::stopUsingOwnedDevice(
             L"operationId=" + trace.id() + L"; Checking current token owner before release. " + stateDetails(device));
         trace.step(L"Запрашиваем DEVICE INFO и проверяем, что токен подключён именно текущим пользователем.");
         const ULONGLONG verifyStartedAt = GetTickCount64();
-        const std::wstring infoResponse = ipc.issueCommand(L"DEVICE INFO," + current.endpoint);
-        throwIfCommandFailed(infoResponse, "DEVICE INFO");
-        DeviceParser::applyDeviceInfo(current, infoResponse);
-        const DeviceUsageInfo usage = DeviceParser::parseUsage(current.inUseBy, PolicyManager::currentUserName());
-        DeviceViewModel currentView = toViewModel(current, device.allowed);
+        DeviceViewModel currentView = loadCurrentDevice(ipc, device, 3000);
+        const DeviceUsageInfo usage = DeviceParser::parseUsage(currentView.inUseBy, PolicyManager::currentUserName());
+        const bool ownedHere = DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName());
         currentView.vpnProfileId = device.vpnProfileId;
         currentView.vpnProfileDisplay = device.vpnProfileDisplay;
         trace.step(L"Владелец токена проверен за " +
@@ -1160,9 +1191,9 @@ std::wstring DeviceAccessService::stopUsingOwnedDevice(
         AuditLogger::logDeviceAction(
             L"STOP OWN VERIFY",
             currentView,
-            usage.isUsedByCurrentUser ? L"OK" : L"DENIED",
+            ownedHere ? L"OK" : L"DENIED",
             L"Owner check result. " + stateDetails(currentView));
-        if (!usage.isUsedByCurrentUser) {
+        if (!ownedHere) {
             throw std::runtime_error("The token is not connected by the current user.");
         }
 
@@ -1220,6 +1251,98 @@ std::wstring DeviceAccessService::stopUsingOwnedDevice(
         throw;
     }
 }
+
+#if defined(DISKCONTROL_OPERATOR) || defined(DISKCONTROL_TESTING)
+std::wstring DeviceAccessService::stopUsingOtherDevice(const DeviceViewModel& device,
+    const std::wstring& operationId, const TokenActionProgressCallback& progress) const {
+    HumanOperationTrace trace(L"OPERATOR-STOP", operationId);
+    DeviceViewModel verified = device;
+    try {
+        if (progress) progress(1, 3, L"Проверяем токен, владельца и разрешение доступа");
+        // Never trust allowed/product/serial from the displayed or queued row.
+        verified = enrichAndVerify(device);
+        if ((!device.product.empty() && !equalsIgnoreCase(device.product, verified.product)) ||
+            (!device.serial.empty() && !equalsIgnoreCase(device.serial, verified.serial))) {
+            throw std::runtime_error("Device identity changed before token release. Refresh the list and retry.");
+        }
+        PolicyManager policy;
+        if (!policy.isAllowed(toParsedDevice(verified))) throw std::runtime_error("Device is not allowed by policy.");
+        const DeviceUsageInfo previous = DeviceParser::parseUsage(verified.inUseBy, PolicyManager::currentUserName());
+        if (previous.isFree) return L"Токен уже свободен.";
+        const std::wstring displayedOwner = device.infoInUseBy.empty() ? device.inUseBy : device.infoInUseBy;
+        if (!displayedOwner.empty()) {
+            const auto expectedOwner = DeviceParser::parseUsage(displayedOwner, PolicyManager::currentUserName());
+            if (!expectedOwner.isFree && (!equalsIgnoreCase(expectedOwner.userText, previous.userText) ||
+                !equalsIgnoreCase(expectedOwner.locationText, previous.locationText))) {
+                throw std::runtime_error("Token owner changed before release. Refresh the list and retry.");
+            }
+        }
+        if (DeviceParser::isLocalUsage(previous, UsageStateStore::currentComputerName()))
+            return stopUsingOwnedDevice(verified, trace.id(), progress);
+
+        const std::wstring details = L"operationId=" + trace.id() + L"; actor=" + PolicyManager::currentUserName() +
+            L"; previousOwner=" + previous.userText + L"; previousLocation=" + previous.locationText +
+            L"; rawOwner=" + verified.inUseBy;
+        AuditLogger::logDeviceAction(L"OPERATOR STOP OTHER", verified, L"START", details);
+        if (progress) progress(2, 3, L"Отключаем выбранный токен у другого пользователя");
+        IpcClient ipc(policy.pipeName());
+        // Exactly one port. Never use STOP USING ALL, and never automatically USE.
+        std::wstring response;
+        std::string commandError;
+        try { response = ipc.issueCommand(L"STOP USING," + verified.endpoint, kStopCommandTimeoutMs); }
+        catch (const std::exception& error) {
+            commandError = error.what();
+            trace.step(L"Ответ команды отключения не получен. Проверяем фактическое состояние без повторной команды.");
+        }
+        const bool reportedFailure = isCommandFailureResponse(response);
+        const ULONGLONG startedAt = GetTickCount64();
+#ifdef DISKCONTROL_TESTING
+        const ULONGLONG limitMs = kFailedCommandConfirmationMs;
+#else
+        const ULONGLONG limitMs = (reportedFailure || !commandError.empty()) ? kFailedCommandConfirmationMs : kCommandConfirmationTimeoutMs;
+#endif
+        if (progress) progress(2, 3, L"Ждём подтверждения освобождения токена от хаба");
+        std::string verificationError;
+        while (true) {
+            DeviceViewModel current;
+            bool stateLoaded = false;
+            try { current = loadCurrentDevice(ipc, verified, 3000); stateLoaded = true; }
+            catch (const std::exception& error) { verificationError = error.what(); }
+            if (stateLoaded) {
+                if ((!verified.serial.empty() && !equalsIgnoreCase(verified.serial, current.serial)) ||
+                    !equalsIgnoreCase(verified.product, current.product)) {
+                    throw std::runtime_error("Device identity changed while verifying token release.");
+                }
+                const auto observedOwner = DeviceParser::parseUsage(current.inUseBy, PolicyManager::currentUserName());
+                // 'Not owned by me' is not proof that a foreign token is free.
+                if (observedOwner.isFree) {
+                    AuditLogger::logDeviceAction(L"OPERATOR STOP OTHER", verified, L"OK", details + L"; " +
+                        responseDetails(response) + L"; commandError=" + widenAscii(commandError.c_str()));
+                    if (progress) progress(3, 3, L"Хаб подтвердил освобождение токена");
+                    // Do not rewrite foreign timers or disconnect the operator's VPN.
+                    return L"Токен отключён у другого пользователя и свободен.";
+                }
+                if (!equalsIgnoreCase(observedOwner.userText, previous.userText) ||
+                    !equalsIgnoreCase(observedOwner.locationText, previous.locationText)) {
+                    AuditLogger::logDeviceAction(L"OPERATOR STOP VERIFY", current, L"WARNING",
+                        details + L"; observedOwner=" + current.inUseBy);
+                    throw std::runtime_error("Token owner changed during release verification. Refresh the list and retry.");
+                }
+            }
+            if (GetTickCount64() - startedAt >= limitMs) break;
+            Sleep(250);
+        }
+        if (reportedFailure) throwIfCommandFailed(response, "STOP USING");
+        throw std::runtime_error("DistKontrol did not confirm token release. " + commandError + " " + verificationError);
+    }
+    catch (const std::exception& error) {
+        AuditLogger::logDeviceAction(L"OPERATOR STOP OTHER", verified, L"ERROR",
+            L"operationId=" + trace.id() + L"; actor=" + PolicyManager::currentUserName() +
+            L"; rawOwner=" + verified.inUseBy + L"; technical=" + widenAscii(error.what()));
+        throw;
+    }
+}
+#endif
 
 std::wstring DeviceAccessService::forceDisconnectLocalTokens(const std::wstring& userName) const {
     if (userName.empty()) {
@@ -1570,6 +1693,7 @@ std::wstring DeviceAccessService::saveVpnAssignmentsForDevices(
         assignment.nickname = device.nickname;
         assignment.product = device.product;
         assignment.serial = device.serial;
+        assignment.hubIp = device.serverAddress;
         assignment.vpnProfileId = device.vpnProfileId;
         assignments.push_back(std::move(assignment));
     }
@@ -1688,14 +1812,7 @@ std::vector<DeviceViewModel> DeviceAccessService::listDevices(
             throw std::runtime_error("DistKontrol device catalog is temporarily empty.");
         }
         std::map<std::wstring, std::wstring> serverAddresses;
-        if (previous) {
-            for (const DeviceViewModel& item : *previous) {
-                const size_t separator = item.endpoint.find_last_of(L'.');
-                if (separator != std::wstring::npos && !item.serverAddress.empty()) {
-                    serverAddresses.emplace(item.endpoint.substr(0, separator), item.serverAddress);
-                }
-            }
-        }
+        // An old hostname may now point to another hub. Resolve once per fresh catalog.
         for (const ParsedDevice& device : devices) {
             if (!device.serverName.empty() && !device.serverAddress.empty()) {
                 serverAddresses.emplace(device.serverName, device.serverAddress);
@@ -1871,6 +1988,16 @@ DeviceViewModel DeviceAccessService::enrichAndVerify(const DeviceViewModel& devi
 
     const DeviceViewModel loaded = loadCurrentDevice(ipc, device, 3000);
     ParsedDevice current = toParsedDevice(loaded);
+    for (const auto& rule : policy.effectiveRules()) {
+        if (rule.hubIp.empty() || !rule.serial.empty() || rule.hubIp != current.serverAddress) continue;
+        const auto dot = current.endpoint.rfind(L'.');
+        if (dot == std::wstring::npos) throw std::runtime_error("Invalid USB endpoint.");
+        const auto info = ipc.issueCommand(L"SERVER INFO," + current.endpoint.substr(0, dot), 3000);
+        throwIfCommandFailed(info, "SERVER INFO");
+        if (DeviceParser::parseServerAddress(info) != current.serverAddress)
+            throw std::runtime_error("USB hub address changed or unavailable. Refresh devices.");
+        break;
+    }
     DeviceViewModel evaluated = toViewModel(current, false);
     applyAccessEvaluation(evaluated, current, policy.effectiveRules(), PolicyManager::currentUserName());
     if (!policy.isAllowed(current)) {

@@ -64,6 +64,11 @@ public:
         const DeviceViewModel& device,
         const std::wstring& operationId = {},
         const TokenActionProgressCallback& progress = {}) const;
+#if defined(DISKCONTROL_OPERATOR) || defined(DISKCONTROL_TESTING)
+    std::wstring stopUsingOtherDevice(const DeviceViewModel& device,
+        const std::wstring& operationId = {},
+        const TokenActionProgressCallback& progress = {}) const;
+#endif
     std::wstring forceDisconnectLocalTokens(const std::wstring& userName) const;
     void refreshUsageTimer(const DeviceViewModel& device) const;
     void requestUsageStateSync() const;

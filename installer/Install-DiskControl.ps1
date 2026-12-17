@@ -40,7 +40,7 @@ try {
 catch {
 }
 $ProductName = "DistControl"
-$ProductVersion = "0.8.21"
+$ProductVersion = "0.8.23"
 $Publisher = "DistControl"
 $SourceRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $ReleaseDir = Join-Path $SourceRoot "build\x64\Release"
@@ -72,12 +72,18 @@ $script:InstallLogPath = $null
 $script:InstallWarnings = New-Object System.Collections.Generic.List[string]
 $VpnProfileId = if ([string]::IsNullOrWhiteSpace($VpnProfileIdInput)) { "" } else { $VpnProfileIdInput.Trim() }
 $DkClientMode = if ([string]::IsNullOrWhiteSpace($DkClientMode)) { "SystemService" } else { $DkClientMode.Trim() }
-if ($DkClientMode -notin @("Service", "SystemService", "SystemServiceLocal")) {
+if ($DkClientMode -notin @("Service", "ServiceLocal", "SystemService", "SystemServiceLocal")) {
     throw "Unknown dkclient mode: $DkClientMode"
 }
-if ($DkClientMode -eq 'Service') { $DkClientMode = 'SystemService' }
-$SystemDkClientMode = $true
-$LocalOnlyMode = $DkClientMode -eq "SystemServiceLocal"
+$SystemDkClientMode = $DkClientMode -like 'SystemService*'
+$LocalOnlyMode = $DkClientMode -like '*Local'
+$setupCheckedPassword = $false
+if ($env:DISKCONTROL_SERVICE_PASSWORD) {
+    try {
+        $ServicePassword = ConvertTo-SecureString $env:DISKCONTROL_SERVICE_PASSWORD -AsPlainText -Force
+        $setupCheckedPassword = $true
+    } finally { Remove-Item Env:DISKCONTROL_SERVICE_PASSWORD }
+}
 
 function Write-InstallLogLine([string]$Message) {
     if ([string]::IsNullOrWhiteSpace($script:InstallLogPath)) {
@@ -499,12 +505,7 @@ function Resolve-ServiceCredential {
     }
 
     $password = $ServicePassword
-    $checkedBySetup = $false
-    if (-not $password -and -not [string]::IsNullOrEmpty($env:DISKCONTROL_SERVICE_PASSWORD)) {
-        # DistControl-Setup.exe has already checked this password.
-        $password = ConvertTo-SecureString $env:DISKCONTROL_SERVICE_PASSWORD -AsPlainText -Force
-        $checkedBySetup = $true
-    }
+    $checkedBySetup = $setupCheckedPassword
 
     if (-not $password) {
         if ($DryRun) {
@@ -1705,10 +1706,18 @@ function Register-MachineInstallContext {
 }
 
 function Install-SharedDkClientRuntime {
+    if (-not $SystemDkClientMode) {
+        if (@(Get-RegisteredClientContexts | Where-Object TargetUserSid -ne $EffectiveTargetUserSid).Count) {
+            throw "На ПК установлен DistControl для другого пользователя. Выберите LocalSystem."
+        }
+        $accountSid = ([Security.Principal.NTAccount]::new($ServiceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
+        if ($accountSid -ne $EffectiveTargetUserSid) { throw "Учётная запись службы не совпадает с профилем." }
+        $personalCredential = Resolve-ServiceCredential
+    }
     $service = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'" -ErrorAction SilentlyContinue
     $sharedExe = Join-Path $SharedRuntimeDirectory 'dkcl64.exe'
     $sharedIni = Join-Path $SharedRuntimeDirectory 'dkcl.ini'
-    $reuse = $service -and $service.PathName -and
+    $reuse = $SystemDkClientMode -and $service -and $service.StartName -eq 'LocalSystem' -and $service.PathName -and
         $service.PathName.StartsWith('"' + $sharedExe + '"', [StringComparison]::OrdinalIgnoreCase) -and
         (Test-Path -LiteralPath $sharedExe) -and (Test-Path -LiteralPath $sharedIni)
     if ($reuse) {
@@ -1738,7 +1747,8 @@ function Install-SharedDkClientRuntime {
         }
     }
     Set-DistKontrolHubRoutes $sharedIni
-    Register-DkClientSystemService
+    if ($SystemDkClientMode) { Register-DkClientSystemService }
+    else { Register-DkClientService $personalCredential }
 }
 
 function Migrate-LegacyClientAgent {
@@ -1950,17 +1960,17 @@ public static class DistControlRootDevice
     }
 }
 
-function Register-DkClientService {
-    $exePath = Join-Path $InstallDir "dkcl64.exe"
-    $iniPath = Join-Path $InstallDir "dkcl.ini"
+function Register-DkClientService($credential) {
+    $exePath = Join-Path $SharedRuntimeDirectory "dkcl64.exe"
+    $iniPath = Join-Path $SharedRuntimeDirectory "dkcl.ini"
     $binPath = "`"$exePath`" -n --config=`"$iniPath`""
-    $credential = Resolve-ServiceCredential
     $serviceAccountName = if ($credential) { $credential.UserName } else { Resolve-DefaultServiceAccount }
 
     Remove-DkClientStartup
+    Grant-LogonAsServiceRight $serviceAccountName
+    Remove-DkClientInteractiveTask
     Remove-ExistingService $ServiceName
     Stop-InstalledDkClientProcess
-    Grant-LogonAsServiceRight $serviceAccountName
     Write-Step "Create service $ServiceName as $serviceAccountName"
     if ($DryRun) {
         Write-Step "DRY-RUN: New-Service -Name $ServiceName -BinaryPathName $binPath -DisplayName $ServiceDisplayName -StartupType Automatic -Credential $serviceAccountName"

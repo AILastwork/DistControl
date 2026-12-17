@@ -14,8 +14,8 @@ using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("DistControl Central Agent")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.8.21.0")]
-[assembly: AssemblyFileVersion("0.8.21.0")]
+[assembly: AssemblyVersion("0.8.23.0")]
+[assembly: AssemblyFileVersion("0.8.23.0")]
 
 namespace DistControl.Agent
 {
@@ -388,11 +388,13 @@ namespace DistControl.Agent
         private void SynchronizeHubs()
         {
             HubConfiguration hubs = SendJson<HubConfiguration>("GET", "/api/v1/client/hubs", null, true);
-            if (hubs == null || String.IsNullOrWhiteSpace(hubs.Revision) ||
-                String.Equals(hubs.Revision, config.AppliedHubRevision, StringComparison.Ordinal)) return;
+            if (hubs == null || String.IsNullOrWhiteSpace(hubs.Revision)) return;
 
             try
             {
+                string pending = Path.Combine(DkClientDirectory, "hub-restart.pending");
+                if (String.Equals(hubs.Revision, config.AppliedHubRevision, StringComparison.Ordinal) &&
+                    !File.Exists(pending) && String.Equals(ReadCurrentManualHubs(), hubs.ManualHubs ?? "", StringComparison.Ordinal)) return;
                 List<string> addresses = ValidateHubEndpoints(hubs.ManualHubs);
                 using (Mutex runtimeLock = new Mutex(false, @"Global\DistControl.ClientLifecycle"))
                 {
@@ -405,14 +407,24 @@ namespace DistControl.Agent
                         // A second user's first poll must not restart an identical
                         // backend or remove routes owned by the shared runtime.
                         bool changed = !String.Equals(ReadCurrentManualHubs(), hubs.ManualHubs ?? "", StringComparison.Ordinal);
-                        if (changed) UpdateManualHubs(Path.Combine(DkClientDirectory, "dkcl.ini"), hubs.ManualHubs ?? "");
+                        if (changed)
+                        {
+                            File.WriteAllText(pending, hubs.Revision);
+                            UpdateManualHubs(Path.Combine(DkClientDirectory, "dkcl.ini"), hubs.ManualHubs ?? "");
+                            if (!String.Equals(ReadCurrentManualHubs(), hubs.ManualHubs ?? "", StringComparison.Ordinal))
+                                throw new IOException("Не удалось проверить ManualHubs после записи.");
+                        }
                         ApplyHubRoutes(addresses);
-                        if (changed) RestartDkClient();
+                        if (File.Exists(pending))
+                        {
+                            RestartDkClient();
+                            File.Delete(pending);
+                        }
                     }
                     finally { runtimeLock.ReleaseMutex(); }
                 }
                 config.AppliedHubRevision = hubs.Revision;
-                config.HubStatus = "USB-серверы применены: " + addresses.Count + ".";
+                config.HubStatus = "Адресов в dkcl.ini: " + addresses.Count + ". Доступность не проверялась.";
                 SaveConfig();
                 Log(config.HubStatus);
                 TrySendHeartbeat();

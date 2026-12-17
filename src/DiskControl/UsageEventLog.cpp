@@ -192,7 +192,7 @@ bool isUsageEvent(const std::wstring& action, const std::wstring& result) {
         return true;
     }
     return result == L"OK" && (action == L"USE" || action == L"STOP USING OWN" ||
-        action == L"AUTO STOP BEFORE VPN SWITCH" || action == L"USAGE TIMER");
+        action == L"AUTO STOP BEFORE VPN SWITCH" || action == L"USAGE TIMER" || action == L"OPERATOR STOP OTHER");
 }
 
 UsageLogEvent makeEvent(const std::wstring& action, const std::wstring& endpoint,

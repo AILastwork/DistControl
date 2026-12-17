@@ -326,7 +326,7 @@ JsonValue recordJson(const UsageStateRecord& record) {
     const std::pair<const wchar_t*, const std::wstring*> optional[] = {
         { L"publicIp", &record.publicIp }, { L"vpnProfileId", &record.vpnProfileId },
         { L"vpnProfileName", &record.vpnProfileName }, { L"operationId", &record.operationId },
-        { L"connectionId", &record.connectionId }
+        { L"connectionId", &record.connectionId }, { L"hubIp", &record.hubIp }
     };
     for (const auto& field : optional) {
         if (!field.second->empty()) {
@@ -355,6 +355,7 @@ UsageStateRecord recordFromJson(const JsonValue& value) {
     record.vpnProfileName = jsonField(value, L"vpnProfileName");
     record.operationId = jsonField(value, L"operationId");
     record.connectionId = jsonField(value, L"connectionId");
+    record.hubIp = jsonField(value, L"hubIp");
     const std::wstring ticks = jsonField(value, L"eventFileTime");
     if (!ticks.empty()) {
         size_t consumed = 0;
@@ -827,6 +828,7 @@ UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std:
     record.eventFileTime = currentEventFileTime();
     record.operationId = operationId;
     record.connectionId = usageChangeId();
+    record.hubIp = device.serverAddress;
     record.publicIp = publicIp;
     record.vpnProfileId = vpnProfileId;
     record.vpnProfileName = vpnProfileName;
@@ -989,6 +991,43 @@ void UsageStateSync::requestBackgroundSync(const std::wstring& pipeName, bool on
 #endif
 }
 
+namespace {
+struct RenamedSession : std::runtime_error {
+    std::wstring endpoint;
+    explicit RenamedSession(std::wstring address) : std::runtime_error("Hub renamed"), endpoint(address) {}
+};
+
+ParsedDevice findRenamedToken(IpcClient& ipc, const UsageStateRecord& record) {
+    const auto dot = record.endpoint.rfind(L'.');
+    if (dot == std::wstring::npos || record.nickname.empty() || record.product.empty())
+        throw std::runtime_error("Incomplete timer identity.");
+    ParsedDevice match;
+    for (auto candidate : DeviceParser::parseList(ipc.issueCommand(L"LIST", 2500))) {
+        const auto split = candidate.endpoint.rfind(L'.');
+        if (split == std::wstring::npos || candidate.endpoint.substr(split) != record.endpoint.substr(dot)) continue;
+        const auto hub = candidate.endpoint.substr(0, split);
+        if (hub.find(L',') != std::wstring::npos) continue;
+        if (record.hubIp.empty()) {
+            // Legacy timers have no IP. Only handle the known duplicated group suffix.
+            if (!equalsIgnoreCase(hub, record.endpoint.substr(0, dot) + L"-Gr-01")) continue;
+        } else {
+            const auto ip = DeviceParser::parseServerAddress(ipc.issueCommand(L"SERVER INFO," + hub, 1500));
+            if (ip != record.hubIp) continue;
+        }
+        const auto info = ipc.issueCommand(L"DEVICE INFO," + candidate.endpoint, 1500);
+        candidate.nickname.clear();
+        candidate.inUseBy.clear();
+        DeviceParser::applyDeviceInfo(candidate, info);
+        if (!equalsIgnoreCase(candidate.nickname, record.nickname) ||
+            !equalsIgnoreCase(candidate.product, record.product) || candidate.inUseBy.empty()) continue;
+        if (!match.endpoint.empty()) throw std::runtime_error("Ambiguous timer identity.");
+        match = candidate;
+    }
+    if (match.endpoint.empty()) throw std::runtime_error("Cannot verify renamed token.");
+    return match;
+}
+}
+
 bool UsageStateSync::synchronize(const OwnershipValidator& isOwned) const {
     if (!isOwned) {
         throw std::runtime_error("Usage synchronization requires an ownership validator.");
@@ -1004,15 +1043,52 @@ bool UsageStateSync::synchronize(const OwnershipValidator& isOwned) const {
         }
         LocalUsageState state = readLocalUsageState(localPath_, sharedPath_);
         // Recheck old local sessions against the service after an application restart.
-        for (const UsageStateRecord& record : state.active) {
-            if (isOwned(record)) {
+        bool deferred = false;
+        auto sessions = state.active;
+        for (const auto& cached : state.cache) {
+            if (equalsIgnoreCase(cached.user, PolicyManager::currentUserName()) &&
+                equalsIgnoreCase(cached.computer, UsageStateStore::currentComputerName()) &&
+                std::none_of(sessions.begin(), sessions.end(), [&](const UsageStateRecord& r) {
+                    return equalsIgnoreCase(r.endpoint, cached.endpoint);
+                })) sessions.push_back(cached);
+        }
+        for (const UsageStateRecord& record : sessions) {
+            std::wstring renamed;
+            try { if (isOwned(record)) continue; }
+            catch (const RenamedSession& change) { renamed = change.endpoint; }
+            catch (const std::exception& e) {
+                deferred = true;
+                AuditLogger::trace(trace, record.endpoint + L": " + utf8ToWide(e.what()));
                 continue;
             }
             UsageStateFileLock lock(localPath_);
             LocalUsageState current = readLocalUsageState(localPath_, sharedPath_);
             const auto found = std::find_if(current.active.begin(), current.active.end(), [&record](const UsageStateRecord& item) {
-                return item.connectionId == record.connectionId;
+                return item.connectionId == record.connectionId && equalsIgnoreCase(item.endpoint, record.endpoint);
             });
+            if (found == current.active.end()) {
+                // Never treat an old shared cache entry as a new local session.
+                if (renamed.empty() && std::none_of(current.active.begin(), current.active.end(),
+                    [&](const UsageStateRecord& r) { return equalsIgnoreCase(r.endpoint, record.endpoint); }) &&
+                    std::none_of(current.pending.begin(), current.pending.end(),
+                    [&](const PendingUsageChange& c) { return equalsIgnoreCase(c.record.endpoint, record.endpoint); })) {
+                    queueUsageChange(current, record, true);
+                    writeLocalUsageState(localPath_, current);
+                }
+                continue;
+            }
+            if (!renamed.empty()) {
+                if (std::any_of(current.active.begin(), current.active.end(), [&](const UsageStateRecord& item) {
+                    return equalsIgnoreCase(item.endpoint, renamed);
+                }) || std::any_of(current.pending.begin(), current.pending.end(), [&](const PendingUsageChange& item) {
+                    return equalsIgnoreCase(item.record.endpoint, renamed);
+                })) { deferred = true; continue; }
+                queueUsageChange(current, *found, true);
+                found->endpoint = renamed;
+                queueUsageChange(current, *found, false);
+                writeLocalUsageState(localPath_, current);
+                continue;
+            }
             if (found != current.active.end()) {
                 UsageStateRecord released = *found;
                 released.updatedAt = timestampIso();
@@ -1031,7 +1107,9 @@ bool UsageStateSync::synchronize(const OwnershipValidator& isOwned) const {
             })) {
                 continue;
             }
-            const bool noLongerOwned = !change.released && !isOwned(change.record);
+            bool noLongerOwned = false;
+            try { noLongerOwned = !change.released && !isOwned(change.record); }
+            catch (const std::exception&) { deferred = true; continue; }
             const LocalUsageState ready = readLocalUsageState(localPath_, sharedPath_);
             if (std::none_of(ready.pending.begin(), ready.pending.end(), [&change](const PendingUsageChange& item) {
                 return item.id == change.id;
@@ -1079,7 +1157,7 @@ bool UsageStateSync::synchronize(const OwnershipValidator& isOwned) const {
             writeLocalUsageState(localPath_, current);
         }
         CloseHandle(syncLock);
-        return true;
+        return !deferred;
     }
     catch (const std::exception& error) {
         if (syncLock != INVALID_HANDLE_VALUE) {
@@ -1111,22 +1189,32 @@ int UsageStateSync::runBackgroundSync(const std::wstring& sharedPath,
             ParsedDevice device;
             device.endpoint = record.endpoint;
             const std::wstring response = ipc.issueCommand(L"DEVICE INFO," + record.endpoint, 1500);
-            if (response.empty() || response.rfind(L"ERROR", 0) == 0 || response.rfind(L"FAILED", 0) == 0) {
+            const bool renamed = response.rfind(L"ERROR: invalid address", 0) == 0;
+            if (renamed) device = findRenamedToken(ipc, record);
+            else if (response.empty() || response.rfind(L"ERROR", 0) == 0 || response.rfind(L"FAILED", 0) == 0) {
                 throw std::runtime_error("The token service is temporarily unavailable for synchronization.");
             }
-            DeviceParser::applyDeviceInfo(device, response);
+            if (!renamed) DeviceParser::applyDeviceInfo(device, response);
             if (device.inUseBy.empty()) {
                 throw std::runtime_error("The token service did not provide its current owner.");
             }
             const DeviceUsageInfo usage = DeviceParser::parseUsage(device.inUseBy, record.user);
-            if (!usage.isFree && !usage.isUsedByCurrentUser && usage.userText.empty()) {
-                throw std::runtime_error("The token service has not identified its current owner.");
-            }
             const std::wstring location = trim(usage.locationText);
             const std::wstring computerSuffix = L"(" + record.computer + L")";
             const bool currentComputer = location.empty() || equalsIgnoreCase(location, record.computer) ||
                 (location.size() >= computerSuffix.size() &&
                     equalsIgnoreCase(location.substr(location.size() - computerSuffix.size()), computerSuffix));
+            if (!usage.isFree && !usage.isUsedByCurrentUser && usage.userText.empty()) {
+                if (location.empty() || !currentComputer || record.connectionId.empty() ||
+                    !equalsIgnoreCase(record.user, PolicyManager::currentUserName()) ||
+                    !equalsIgnoreCase(record.computer, UsageStateStore::currentComputerName()) ||
+                    !equalsIgnoreCase(record.product, device.product) ||
+                    !equalsIgnoreCase(record.nickname, device.nickname))
+                    throw std::runtime_error("Cannot confirm local timer owner.");
+                if (renamed) throw RenamedSession(device.endpoint);
+                return true;
+            }
+            if (renamed && usage.isUsedByCurrentUser && currentComputer) throw RenamedSession(device.endpoint);
             return usage.isUsedByCurrentUser &&
                 currentComputer;
         };

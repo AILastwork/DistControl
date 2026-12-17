@@ -225,6 +225,7 @@ std::vector<UsageSession> buildUsageSessions(std::vector<AuditRecord> records,
 
     std::vector<UsageSession> sessions;
     std::map<std::wstring, size_t> open;
+    std::map<std::wstring, std::wstring> ownerByEndpoint;
     std::map<std::wstring, std::pair<SessionEnd, long long>> reasons;
     for (const AuditRecord& record : records) {
         if (record.endpoint.empty()) {
@@ -237,6 +238,19 @@ std::vector<UsageSession> buildUsageSessions(std::vector<AuditRecord> records,
             reasons[key] = { reasonFromMarker(record.result), record.time };
         }
         else if (record.action == L"USE" && record.result == L"OK") {
+            const std::wstring endpoint = lower(record.endpoint);
+            const auto owner = ownerByEndpoint.find(endpoint);
+            if (owner != ownerByEndpoint.end() && owner->second != key) {
+                const auto previous = open.find(owner->second);
+                if (previous != open.end()) {
+                    auto& session = sessions[previous->second];
+                    session.end = record.time;
+                    session.endReason = SessionEnd::OwnerChanged;
+                    open.erase(previous);
+                    reasons.erase(owner->second);
+                }
+            }
+            ownerByEndpoint[endpoint] = key;
             // A repeated USE while the session is open does not start a new one.
             if (current == open.end()) {
                 UsageSession session;
@@ -253,6 +267,22 @@ std::vector<UsageSession> buildUsageSessions(std::vector<AuditRecord> records,
         else if (record.action == L"USAGE TIMER" && record.result == L"OK") {
             if (current != open.end()) {
                 ++sessions[current->second].extensions;
+            }
+        }
+        else if (record.action == L"OPERATOR STOP OTHER" && record.result == L"OK") {
+            // This event is emitted only after INFO confirmed the port is free.
+            // Its actor is the operator, not necessarily the session's owner.
+            const auto owner = ownerByEndpoint.find(lower(record.endpoint));
+            if (owner != ownerByEndpoint.end()) {
+                const auto previous = open.find(owner->second);
+                if (previous != open.end()) {
+                    auto& session = sessions[previous->second];
+                    session.end = record.time;
+                    session.endReason = SessionEnd::Forced;
+                    open.erase(previous);
+                }
+                reasons.erase(owner->second);
+                ownerByEndpoint.erase(owner);
             }
         }
         else if (record.result == L"OK" &&
@@ -277,6 +307,7 @@ std::vector<UsageSession> buildUsageSessions(std::vector<AuditRecord> records,
                 session.nickname = record.nickname;
             }
             open.erase(current);
+            ownerByEndpoint.erase(lower(record.endpoint));
             reasons.erase(key);
         }
     }
@@ -309,6 +340,8 @@ std::wstring sessionEndText(SessionEnd reason) {
     case SessionEnd::WindowClosed: return L"закрытие программы";
     case SessionEnd::SignOut: return L"выход из Windows";
     case SessionEnd::VpnSwitch: return L"смена VPN";
+    case SessionEnd::OwnerChanged: return L"смена владельца; точное отключение не записано";
+    case SessionEnd::Forced: return L"принудительно отключён оператором";
     default: return L"нет записи об отключении";
     }
 }
@@ -366,13 +399,15 @@ std::wstring jsonString(const std::wstring& text) {
 
 std::string renderUsageReportHtml(const UsageReportInput& input) {
     std::wostringstream data;
-    data << L"{\"periodStart\":" << input.periodStart << L",\"periodEnd\":" << input.periodEnd << L",\"sessions\":[";
+    data << L"{\"periodStart\":" << input.periodStart << L",\"periodEnd\":" << input.periodEnd
+        << L",\"initialUser\":" << jsonString(input.initialUser) << L",\"sessions\":[";
     bool first = true;
     for (const UsageSession& session : input.sessions) {
         data << (first ? L"" : L",") << L"{\"t\":" << jsonString(session.nickname.empty() ? session.endpoint : session.nickname)
             << L",\"a\":" << jsonString(session.endpoint) << L",\"u\":" << jsonString(session.user)
             << L",\"c\":" << jsonString(session.computer) << L",\"s\":" << session.start << L",\"e\":" << session.end
-            << L",\"r\":" << jsonString(sessionEndText(session.endReason)) << L",\"x\":" << session.extensions << L"}";
+            << L",\"r\":" << jsonString(sessionEndText(session.endReason)) << L",\"x\":" << session.extensions
+            << L",\"q\":" << (session.endReason == SessionEnd::OwnerChanged ? L"true" : L"false") << L"}";
         first = false;
     }
     data << L"]}";
@@ -447,18 +482,22 @@ footer { margin-top:28px; color:var(--muted); font-size:12px; }
 <input type="search" id="fText" placeholder="Поиск по токену, пользователю, компьютеру…" autocomplete="off">
 </div>
 <section class="tiles" id="tiles"></section>
-<h2>Топ-15 токенов по времени</h2><div class="card bars" id="bars"></div>
+<div class="note">Это время подключения, включая простой, а не активной работы с ЭЦП.
+Если отключение не записано, граница по смене владельца является только верхней оценкой:
+она показана отдельно и не прибавляется ко времени с записью отключения.</div>
+<h2>Топ-15 токенов по времени с записью отключения</h2><div class="card bars" id="bars"></div>
 <h2>По токенам</h2><div class="card"><table id="tTokens"><thead><tr>
-<th data-k="name">Токен</th><th data-k="addr">Адрес</th><th data-k="sec" data-num="1">Время</th><th data-k="count" data-num="1">Сессий</th><th data-k="top">Чаще всего</th><th data-k="last" data-num="1">Последнее использование</th>
+<th data-k="name">Токен</th><th data-k="addr">Адрес</th><th data-k="sec" data-num="1">С записью отключения</th><th data-k="estimated" data-num="1">Оценка отдельно</th><th data-k="count" data-num="1">Сессий</th><th data-k="top">Чаще всего</th><th data-k="last" data-num="1">Последнее использование</th>
 </tr></thead><tbody></tbody></table></div>
 <h2>По пользователям</h2><div class="card"><table id="tUsers"><thead><tr>
-<th data-k="name">Пользователь</th><th data-k="sec" data-num="1">Время</th><th data-k="count" data-num="1">Сессий</th><th data-k="tokens" data-num="1">Токенов</th><th data-k="last" data-num="1">Последнее использование</th>
+<th data-k="name">Пользователь</th><th data-k="sec" data-num="1">С записью отключения</th><th data-k="estimated" data-num="1">Оценка отдельно</th><th data-k="count" data-num="1">Сессий</th><th data-k="tokens" data-num="1">Токенов</th><th data-k="last" data-num="1">Последнее использование</th>
 </tr></thead><tbody></tbody></table></div>
 <h2>Сессии</h2><div class="card"><table id="tSessions"><thead><tr>
 <th data-k="t">Токен</th><th data-k="u">Пользователь</th><th data-k="c">Компьютер</th><th data-k="s" data-num="1">Начало</th><th data-k="e" data-num="1">Конец</th><th data-k="sec" data-num="1">Длительность</th><th data-k="r">Как завершилась</th>
 </tr></thead><tbody></tbody></table></div>
 <footer>Время сессий, начавшихся или закончившихся за границами периода, учтено только внутри периода.
-Сессии без записи об отключении (например, после сбоя программы) показаны, но в суммарное время не входят.
+Незавершённые сессии не входят в сумму. Смена владельца ограничивает предыдущую сессию,
+но не восстанавливает точное время пропущенного отключения. Оценки не входят в основную сумму.
 Сформировано DistControl Admin.</footer>
 </main>
 <script type="application/json" id="report-data">)HTML";
@@ -472,11 +511,14 @@ footer { margin-top:28px; color:var(--muted); font-size:12px; }
   function fmtTime(sec) { var d = new Date(sec * 1000); return pad(d.getUTCDate()) + '.' + pad(d.getUTCMonth() + 1) + '.' + d.getUTCFullYear() + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()); }
   function fmtDur(sec) { if (sec < 60) return 'менее 1 мин'; var m = Math.floor(sec / 60), h = Math.floor(m / 60); return h ? h + ' ч ' + pad(m % 60) + ' мин' : m + ' мин'; }
   function inPeriod(s) { if (!s.e) return 0; var a = Math.max(s.s, ps), b = Math.min(s.e, pe); return b > a ? b - a : 0; }
+  function fmtKnown(sec) { return sec ? fmtDur(sec) : '0 мин'; }
+  function fmtEstimate(sec) { return sec ? 'до ' + fmtDur(sec) : '—'; }
   function el(tag, text, cls) { var n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
   function fill(select, values) { values.sort(function (a, b) { return a.localeCompare(b, 'ru'); }).forEach(function (v) { var o = el('option', v); o.value = v; select.appendChild(o); }); }
   var fComputer = document.getElementById('fComputer'), fUser = document.getElementById('fUser'), fText = document.getElementById('fText');
   fill(fComputer, Object.keys(data.sessions.reduce(function (m, s) { m[s.c] = 1; return m; }, {})));
   fill(fUser, Object.keys(data.sessions.reduce(function (m, s) { m[s.u] = 1; return m; }, {})));
+  if (data.initialUser) fUser.value = data.initialUser;
   var sortState = {};
   function sorted(id, rows) {
     var st = sortState[id]; if (!st) return rows;
@@ -492,12 +534,15 @@ footer { margin-top:28px; color:var(--muted); font-size:12px; }
     var list = data.sessions.filter(function (s) {
       return (!c || s.c === c) && (!u || s.u === u) && (!q || (s.t + ' ' + s.a + ' ' + s.u + ' ' + s.c).toLowerCase().indexOf(q) >= 0);
     });
-    var total = 0, open = 0, tokens = {}, users = {};
+    var total = 0, estimated = 0, open = 0, tokens = {}, users = {};
     list.forEach(function (s) {
-      var sec = inPeriod(s), last = s.e || s.s; total += sec; if (!s.e) open++;
-      var t = tokens[s.a] || (tokens[s.a] = { name: s.t, addr: s.a, sec: 0, count: 0, last: 0, by: {} });
+      var duration = inPeriod(s), sec = s.q ? 0 : duration, upper = s.q ? duration : 0, last = s.e || s.s;
+      total += sec; estimated += upper; if (!s.e) open++;
+      var t = tokens[s.a] || (tokens[s.a] = { name: s.t, addr: s.a, sec: 0, estimated: 0, count: 0, last: 0, by: {} });
+      t.estimated += upper;
       t.sec += sec; t.count++; t.last = Math.max(t.last, last); t.by[s.u] = (t.by[s.u] || 0) + sec;
-      var p = users[s.u] || (users[s.u] = { name: s.u, sec: 0, count: 0, last: 0, set: {} });
+      var p = users[s.u] || (users[s.u] = { name: s.u, sec: 0, estimated: 0, count: 0, last: 0, set: {} });
+      p.estimated += upper;
       p.sec += sec; p.count++; p.last = Math.max(p.last, last); p.set[s.a] = 1;
     });
     var tokenRows = Object.keys(tokens).map(function (k) { var t = tokens[k]; t.top = Object.keys(t.by).sort(function (a, b) { return t.by[b] - t.by[a]; })[0] || ''; return t; });
@@ -505,7 +550,8 @@ footer { margin-top:28px; color:var(--muted); font-size:12px; }
     tokenRows.sort(function (a, b) { return b.sec - a.sec; }); userRows.sort(function (a, b) { return b.sec - a.sec; });
 
     var tiles = document.getElementById('tiles'); tiles.textContent = '';
-    [[String(list.length), 'сессий' + (open ? ', без записи об отключении: ' + open : '')], [fmtDur(total), 'суммарное время'],
+    [[String(list.length), 'сессий' + (open ? ', без записи об отключении: ' + open : '')], [fmtKnown(total), 'время с записью отключения'],
+     [fmtEstimate(estimated), 'верхняя оценка отдельно'],
      [String(userRows.length), 'пользователей'], [String(tokenRows.length), 'токенов']].forEach(function (x) {
       var d = el('div', undefined, 'tile'); d.appendChild(el('div', x[0], 'value')); d.appendChild(el('div', x[1], 'label')); tiles.appendChild(d);
     });
@@ -515,18 +561,19 @@ footer { margin-top:28px; color:var(--muted); font-size:12px; }
     tokenRows.slice(0, 15).forEach(function (t) {
       var row = el('div', undefined, 'bar'), name = el('div', t.name, 'name'); name.title = t.addr;
       var track = el('div', undefined, 'track'), fillBar = el('div', undefined, 'fill');
-      fillBar.style.width = (max ? Math.max(1, Math.round(t.sec * 100 / max)) : 0) + '%'; track.appendChild(fillBar);
+      fillBar.style.width = (max && t.sec ? Math.max(1, Math.round(t.sec * 100 / max)) : 0) + '%'; track.appendChild(fillBar);
       row.appendChild(name); row.appendChild(track); row.appendChild(el('div', fmtDur(t.sec), 'time')); bars.appendChild(row);
     });
     if (!tokenRows.length) bars.appendChild(el('div', 'За выбранный период подключений не найдено.', 'empty'));
 
-    fillTable('tTokens', tokenRows, function (t) { return [el('td', t.name), el('td', t.addr, 'muted'), el('td', fmtDur(t.sec), 'num'), el('td', String(t.count), 'num'), el('td', t.top), el('td', fmtTime(t.last), 'num')]; }, 6);
-    fillTable('tUsers', userRows, function (p) { return [el('td', p.name), el('td', fmtDur(p.sec), 'num'), el('td', String(p.count), 'num'), el('td', String(p.tokens), 'num'), el('td', fmtTime(p.last), 'num')]; }, 5);
-    var sessionRows = list.map(function (s) { return { t: s.t, u: s.u, c: s.c, s: s.s, e: s.e, sec: inPeriod(s), r: s.r + (s.x ? ', продлений: ' + s.x : ''), open: !s.e }; });
+    fillTable('tTokens', tokenRows, function (t) { return [el('td', t.name), el('td', t.addr, 'muted'), el('td', fmtKnown(t.sec), 'num'), el('td', fmtEstimate(t.estimated), 'num open'), el('td', String(t.count), 'num'), el('td', t.top), el('td', fmtTime(t.last), 'num')]; }, 7);
+    fillTable('tUsers', userRows, function (p) { return [el('td', p.name), el('td', fmtKnown(p.sec), 'num'), el('td', fmtEstimate(p.estimated), 'num open'), el('td', String(p.count), 'num'), el('td', String(p.tokens), 'num'), el('td', fmtTime(p.last), 'num')]; }, 6);
+    var sessionRows = list.map(function (s) { return { t: s.t, u: s.u, c: s.c, s: s.s, e: s.e, sec: inPeriod(s), q: !!s.q,
+      r: s.r + (s.x ? ', продлений: ' + s.x : ''), open: !s.e }; });
     if (!sortState.tSessions) sessionRows.sort(function (a, b) { return b.s - a.s; });
     fillTable('tSessions', sessionRows, function (s) {
-      return [el('td', s.t), el('td', s.u), el('td', s.c), el('td', fmtTime(s.s), 'num'), el('td', s.open ? '—' : fmtTime(s.e), 'num'),
-        el('td', s.open ? '—' : fmtDur(s.sec), 'num'), el('td', s.r, s.open ? 'open' : '')];
+      return [el('td', s.t), el('td', s.u), el('td', s.c), el('td', fmtTime(s.s), 'num'), el('td', s.open ? '—' : (s.q ? 'не позже ' : '') + fmtTime(s.e), 'num'),
+        el('td', s.open ? '—' : (s.q ? fmtEstimate(s.sec) : fmtKnown(s.sec)), 'num'), el('td', s.r, s.open || s.q ? 'open' : '')];
     }, 7);
   }
   document.querySelectorAll('table').forEach(function (table) {

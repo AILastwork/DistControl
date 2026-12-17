@@ -23,8 +23,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("DistControl")]
 [assembly: AssemblyProduct("DistControl")]
 [assembly: AssemblyCopyright("Copyright 2026")]
-[assembly: AssemblyVersion("0.8.21.0")]
-[assembly: AssemblyFileVersion("0.8.21.0")]
+[assembly: AssemblyVersion("0.8.23.0")]
+[assembly: AssemblyFileVersion("0.8.23.0")]
 [assembly: ComVisible(false)]
 
 internal static class SetupBootstrapper
@@ -296,9 +296,28 @@ internal static class SetupBootstrapper
 #if SYSTEM_DKCLIENT_TEST
             credentials = PromptInteractiveTestSettings();
 #else
+            if (!silentMsiInstall)
+            {
+                int role = ChooseRole();
+                if (role < 0) return 0;
+                if (role == 1)
+                {
+                    using (Process server = Process.Start(new ProcessStartInfo(
+                        Path.Combine(tempRoot, "DistControl-Server-Setup.exe")) { UseShellExecute = true }))
+                    {
+                        server.WaitForExit();
+                        return server.ExitCode;
+                    }
+                }
+                if (role == 2)
+                {
+                    InstallConsole(tempRoot);
+                    return 0;
+                }
+            }
             credentials = silentMsiInstall
                 ? CreateManagedSystemServiceDefaults()
-                : PromptManagedSystemServiceSettings();
+                : PromptComponents();
 #endif
             if (credentials == null)
             {
@@ -649,7 +668,70 @@ internal static class SetupBootstrapper
         }
     }
 
-#if SYSTEM_DKCLIENT_TEST
+    private static int ChooseRole()
+    {
+        using (Form form = new Form { Text = "Установка DistControl", ClientSize = new System.Drawing.Size(435, 225),
+            StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false })
+        {
+            int selected = -1;
+            form.Controls.Add(new Label { Left = 20, Top = 18, Width = 390, Text = "Что установить на этот компьютер?" });
+            string[] names = { "Клиент для работы с токенами", "Сервер центрального управления", "Центральная админка" };
+            for (int i = 0; i < names.Length; ++i)
+            {
+                int index = i;
+                Button button = new Button { Left = 20, Top = 45 + i * 51, Width = 395, Height = 43, Text = names[i] };
+                button.Click += delegate { selected = index; form.Close(); };
+                form.Controls.Add(button);
+            }
+            form.ShowDialog();
+            return selected;
+        }
+    }
+
+    private static void InstallConsole(string root)
+    {
+        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "DistControl Console");
+        Directory.CreateDirectory(dir);
+        string console = Path.Combine(dir, "DistControl.CentralAdmin.exe");
+        File.Copy(Path.Combine(root, @"build\x64\Release\DistControl.Admin.exe"), Path.Combine(dir, "DistControl.Admin.exe"), true);
+        File.Copy(Path.Combine(root, @"build\central\DistControl.CentralAdmin.exe"), console, true);
+        string link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "DistControl Central Admin.lnk");
+        Type shellType = Type.GetTypeFromProgID("WScript.Shell", true);
+        object shell = Activator.CreateInstance(shellType);
+        object shortcut = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { link });
+        shortcut.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, shortcut, new object[] { console });
+        shortcut.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+        MessageBox.Show("Центральная админка установлена. Запуск: Пуск → DistControl Central Admin.", ProductName);
+    }
+
+    private static ServiceCredentials PromptComponents()
+    {
+        using (Form form = new Form { Text = "DistControl: состав установки",
+            ClientSize = new System.Drawing.Size(530, 240), StartPosition = FormStartPosition.CenterScreen,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false })
+        {
+            CheckBox agent = new CheckBox { Left = 18, Top = 41, Width = 490, Checked = true,
+                Text = "Агент центрального управления и обновлений" };
+            RadioButton system = new RadioButton { Left = 18, Top = 80, Width = 490, Checked = true,
+                Text = "Служба dkclient: LocalSystem (без пароля)" };
+            RadioButton personal = new RadioButton { Left = 18, Top = 106, Width = 490,
+                Text = "Служба dkclient: учётная запись сотрудника и пароль" };
+            Button next = new Button { Left = 310, Top = 198, Width = 96, Text = "Далее", DialogResult = DialogResult.OK };
+            Button cancel = new Button { Left = 415, Top = 198, Width = 96, Text = "Отмена", DialogResult = DialogResult.Cancel };
+            form.Controls.AddRange(new Control[] {
+                new Label { Left = 18, Top = 16, Width = 490, Text = "Клиент DistControl и служба USB устанавливаются всегда." },
+                agent, system, personal, new Label { Left = 18, Top = 139, Width = 490, Height = 54,
+                    Text = "На персональном ПК старый клиент увидит имя учётной записи службы. После смены пароля его нужно обновить в службе. Для общего ПК выберите LocalSystem." },
+                next, cancel });
+            form.AcceptButton = next;
+            form.CancelButton = cancel;
+            if (form.ShowDialog() != DialogResult.OK) return null;
+            if (personal.Checked) return PromptServiceCredentials(agent.Checked);
+            return agent.Checked ? PromptManagedSystemServiceSettings() : PromptInteractiveTestSettings();
+        }
+    }
+
     private static ServiceCredentials PromptInteractiveTestSettings()
     {
         string account = InteractiveSessionAccount();
@@ -677,7 +759,7 @@ internal static class SetupBootstrapper
                 Top = 16,
                 Width = 560,
                 Height = 70,
-                Text = "Экспериментальный локальный режим. Сервер управления и автоматические обновления не устанавливаются. " +
+                Text = "Локальный режим. Агент и автоматические обновления не устанавливаются. " +
                     "dkcl64.exe будет работать как автоматически запускаемая служба Windows dkclient под LocalSystem; пароль сотрудника не требуется."
             };
             form.Controls.Add(info);
@@ -750,8 +832,6 @@ internal static class SetupBootstrapper
         }
         return credentials;
     }
-#endif
-
     private static ServiceCredentials PromptManagedSystemServiceSettings()
     {
         string account = InteractiveSessionAccount();
@@ -877,7 +957,7 @@ internal static class SetupBootstrapper
         return credentials;
     }
 
-    private static ServiceCredentials PromptServiceCredentials()
+    private static ServiceCredentials PromptServiceCredentials(bool managed)
     {
         ServiceCredentials credentials = null;
 
@@ -965,6 +1045,8 @@ internal static class SetupBootstrapper
             serverBox.Left = 140;
             serverBox.Top = 222;
             serverBox.Width = 395;
+            serverBox.Enabled = managed;
+            serverBox.Text = managed ? DefaultServerUrlValue() : "";
             form.Controls.Add(serverBox);
 
             Label note = new Label();
@@ -972,7 +1054,8 @@ internal static class SetupBootstrapper
             note.Top = 260;
             note.Width = 525;
             note.Height = 72;
-            note.Text = "Адрес сервера можно оставить пустым для локальной работы. После установки компьютер отправит заявку, которую должен разрешить администратор домена в центральной консоли. Логин текущего сеанса подставлен автоматически. Пароль не записывается в файлы и журналы.";
+            note.Text = managed ? "Сервер получит заявку на подключение. Пароль нужен только для службы dkclient." :
+                "Локальная установка без агента центрального управления.";
             form.Controls.Add(note);
 
             Button okButton = new Button();
@@ -1067,7 +1150,7 @@ internal static class SetupBootstrapper
                 }
 
                 string serverUrl = serverBox.Text.Trim();
-                if (!string.IsNullOrWhiteSpace(serverUrl))
+                if (managed)
                 {
                     Uri parsedServer;
                     if (string.IsNullOrWhiteSpace(serverUrl) ||
@@ -1764,7 +1847,9 @@ internal static class SetupBootstrapper
 #if SYSTEM_DKCLIENT_TEST
             startInfo.EnvironmentVariables["DISTCONTROL_DKCLIENT_MODE"] = "SystemServiceLocal";
 #else
-            startInfo.EnvironmentVariables["DISTCONTROL_DKCLIENT_MODE"] = "SystemService";
+            startInfo.EnvironmentVariables["DISTCONTROL_DKCLIENT_MODE"] =
+                (String.IsNullOrEmpty(credentials.Password) ? "SystemService" : "Service") +
+                (String.IsNullOrWhiteSpace(credentials.ServerUrl) ? "Local" : "");
 #endif
         }
 

@@ -856,6 +856,20 @@ void testPolicyMatching() {
 
     ParsedDevice allowed{ L"office-hub-Gr-1.3", L"BANK-KEY-01", L"Rutoken", L"NO ONE" };
     require(PolicyManager::isAllowedByRules(allowed, rules), "Expected matching device to be allowed.");
+    DeviceRule bound = rules.front();
+    bound.hubIp = L"10.14.0.74";
+    ParsedDevice moved = allowed;
+    moved.endpoint = L"renamed-Gr-01-Gr-01.3";
+    moved.serverAddress = bound.hubIp;
+    require(PolicyManager::isAllowedByRules(moved, { bound }), "Hub rename must preserve access.");
+    require(!PolicyManager::isAllowedByRules(moved, rules), "Legacy rules must not guess hub identity.");
+    moved.endpoint = L"renamed-Gr-01-Gr-01.4";
+    require(!PolicyManager::isAllowedByRules(moved, { bound }), "Different USB port.");
+    moved.endpoint = allowed.endpoint;
+    moved.serverAddress = L"10.14.0.73";
+    require(!PolicyManager::isAllowedByRules(moved, { bound }), "Reused hostname on another hub.");
+    moved.serverAddress.clear();
+    require(!PolicyManager::isAllowedByRules(moved, { bound }), "No fallback when hub IP is unknown.");
 
     ParsedDevice wrongName = allowed;
     wrongName.nickname = L"OTHER-KEY";
@@ -872,7 +886,7 @@ void testPolicyMatching() {
 
     DeviceRule serialRule = rules[0];
     serialRule.serial = L"SERIAL-1";
-    ParsedDevice moved = wrongName;
+    moved = wrongName;
     moved.serial = L"SERIAL-1";
     moved.endpoint = L"OFFICE-HUB-Gr-8.8";
     require(PolicyManager::isAllowedByRules(moved, { serialRule }), "Serial must allow moving a token to another port.");
@@ -979,6 +993,8 @@ public:
     std::wstring pipeName = testPipeName(L"identity");
     const std::wstring endpoint = L"distkontrolusb32-1-Gr-01.1114";
     std::atomic_int useCommands{ 0 };
+    std::atomic_int stopCommands{ 0 };
+    std::atomic_int unexpectedCommands{ 0 };
 
     IdentityTestHub() {
         pipe_ = createTestPipe(pipeName);
@@ -990,28 +1006,53 @@ public:
                 if (!connectTestPipe(pipe_) || !ReadFile(pipe_, request, sizeof(request), &count, nullptr)) break;
                 const std::string command(request, count);
                 const bool stop = command == "__TEST_STOP__";
+                bool dropReply = false;
                 std::wstring response;
                 {
                     const std::lock_guard<std::mutex> guard(mutex_);
-                    if (command == "LIST") response = nickname_ + L" (" + endpoint + L")\n";
+                    if (command == "LIST") {
+                        response = nickname_ + L" (" + endpoint + L")";
+                        if (used_ || owner_ != L"NO ONE") response += L" (In-use by:" + (used_ ? L"YOU" : owner_) + L")";
+                        response += L"\n";
+                    }
                     else if (command.rfind("SERVER INFO,", 0) == 0) response = L"STATE: Logged in\n";
                     else if (command == "DEVICE INFO," + narrowAscii(endpoint)) {
                         if (replaceOnSecondInfo_ && ++infoReads_ == 2) product_ = L"Different physical model";
                         response = L"PRODUCT: " + product_ + L"\nNICKNAME: " + nickname_ + L"\nIN USE BY: " +
-                            (used_ ? L"YOU" : L"NO ONE") + L"\n";
+                            (used_ ? L"YOU" : owner_.c_str()) + L"\n";
                         if (!serial_.empty()) response += L"SERIAL: " + serial_ + L"\n";
+                        if (infoOverrideEnabled_) response = infoOverride_;
+                        else if (stopObserved_ && postStopInfoFailures_ > 0) {
+                            --postStopInfoFailures_;
+                            response = L"ERROR temporary communication failure";
+                        }
+                        else if (stopObserved_ && incompleteAfterStop_) response = L"PRODUCT: Rutoken lite\n";
                     }
                     else if (command == "USE," + narrowAscii(endpoint)) {
                         ++useCommands;
                         used_ = true;
                         response = L"OK";
                     }
-                    else response = stop ? L"OK" : L"ERROR";
+                    else if (command == "STOP USING," + narrowAscii(endpoint)) {
+                        ++stopCommands;
+                        stopObserved_ = true;
+                        if (releaseOnStop_) { used_ = false; owner_ = L"NO ONE"; }
+                        if (!reoccupiedBy_.empty()) owner_ = reoccupiedBy_;
+                        if (!serialAfterStop_.empty()) serial_ = serialAfterStop_;
+                        response = stopResponse_;
+                        dropReply = dropStopReply_;
+                    }
+                    else {
+                        if (!stop) ++unexpectedCommands;
+                        response = stop ? L"OK" : L"ERROR";
+                    }
                 }
                 const std::string bytes = identityTestUtf8(response);
                 DWORD written = 0;
-                WriteFile(pipe_, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
-                FlushFileBuffers(pipe_);
+                if (!dropReply) {
+                    WriteFile(pipe_, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+                    FlushFileBuffers(pipe_);
+                }
                 DisconnectNamedPipe(pipe_);
                 if (stop) break;
             }
@@ -1024,6 +1065,7 @@ public:
         product_ = product;
         serial_ = serial;
         used_ = false;
+        owner_ = L"NO ONE";
         replaceOnSecondInfo_ = false;
         infoReads_ = 0;
     }
@@ -1034,6 +1076,37 @@ public:
         used_ = false;
         infoReads_ = 0;
         replaceOnSecondInfo_ = true;
+    }
+
+    void occupy(const std::wstring& owner, bool releaseOnStop = true, const std::wstring& response = L"OK") {
+        const std::lock_guard<std::mutex> guard(mutex_);
+        used_ = false;
+        owner_ = owner;
+        releaseOnStop_ = releaseOnStop;
+        stopResponse_ = response;
+        infoOverrideEnabled_ = false;
+        stopObserved_ = false;
+        postStopInfoFailures_ = 0;
+        incompleteAfterStop_ = false;
+        dropStopReply_ = false;
+        reoccupiedBy_.clear();
+        serialAfterStop_.clear();
+    }
+
+    void overrideInfo(const std::wstring& response) {
+        const std::lock_guard<std::mutex> guard(mutex_);
+        infoOverrideEnabled_ = true;
+        infoOverride_ = response;
+    }
+
+    void setStopVerification(int transientErrors, bool incomplete = false, bool loseReply = false,
+        const std::wstring& nextOwner = {}, const std::wstring& nextSerial = {}) {
+        const std::lock_guard<std::mutex> guard(mutex_);
+        postStopInfoFailures_ = transientErrors;
+        incompleteAfterStop_ = incomplete;
+        dropStopReply_ = loseReply;
+        reoccupiedBy_ = nextOwner;
+        serialAfterStop_ = nextSerial;
     }
 
     ~IdentityTestHub() {
@@ -1049,6 +1122,17 @@ private:
     std::wstring nickname_ = L"БЛЕСК-СЕРВИС ООО";
     std::wstring product_ = L"Rutoken lite";
     std::wstring serial_;
+    std::wstring owner_ = L"NO ONE";
+    bool releaseOnStop_ = true;
+    std::wstring stopResponse_ = L"OK";
+    bool infoOverrideEnabled_ = false;
+    std::wstring infoOverride_;
+    bool stopObserved_ = false;
+    int postStopInfoFailures_ = 0;
+    bool incompleteAfterStop_ = false;
+    bool dropStopReply_ = false;
+    std::wstring reoccupiedBy_;
+    std::wstring serialAfterStop_;
     bool used_ = false;
     bool replaceOnSecondInfo_ = false;
     int infoReads_ = 0;
@@ -1170,6 +1254,153 @@ void testIncidentRenameAndReplacement() {
     std::remove("usage-incident-identity-test.json.lock");
 }
 
+void testOperatorDisconnect() {
+    IdentityTestHub hub;
+    const char* fileName = "policy-operator-disconnect-test.json";
+    const auto writePolicy = [&](const std::string& product, const std::string& serial, bool grant = true) {
+        std::ofstream out(fileName, std::ios::binary);
+        out << "{\"pipeName\":\"" << narrowAscii(hub.pipeName) << "\",\"userAssignments\":[";
+        if (grant) out << "{\"users\":[\"" << narrowAscii(PolicyManager::currentUserSid()) << "\"],"
+            "\"groups\":[],\"allowedDevices\":[{\"endpoint\":\"" << narrowAscii(hub.endpoint) <<
+            "\",\"nickname\":\"Old name\",\"product\":\"" << product << "\",\"serial\":\"" << serial << "\"}]}";
+        out << "]}";
+    };
+    writePolicy("Rutoken lite", "SERIAL-1");
+    PolicyManager::setConfigPathOverride(L"policy-operator-disconnect-test.json");
+    hub.configure(L"Rutoken lite", L"SERIAL-1");
+    const std::wstring owner = L"DOMAIN\\other AT 10.0.0.2 (WRK-2)";
+    hub.occupy(owner);
+    DeviceViewModel selected;
+    selected.endpoint = hub.endpoint;
+    selected.product = L"Rutoken lite";
+    selected.nickname = L"Old name";
+    selected.serial = L"SERIAL-1";
+    selected.allowed = true;
+    DeviceAccessService service;
+    bool ordinaryDenied = false;
+    try { service.stopUsingOwnedDevice(selected); }
+    catch (const std::exception&) { ordinaryDenied = true; }
+    require(ordinaryDenied && hub.stopCommands == 0, "Ordinary disconnect must still reject a foreign owner.");
+
+    const std::string original = [&] { std::ifstream in(fileName, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), {}); }();
+    require(service.stopUsingOtherDevice(selected, L"operator-test-success").find(L"свободен") != std::wstring::npos &&
+        hub.stopCommands == 1 && hub.useCommands == 0 && hub.unexpectedCommands == 0,
+        "Operator must send one STOP USING for the allowed port, verify release, and never connect or stop all tokens.");
+    require(service.stopUsingOtherDevice(selected).find(L"уже свободен") != std::wstring::npos && hub.stopCommands == 1,
+        "Already free token must not receive another STOP command.");
+    { std::ifstream in(fileName, std::ios::binary);
+        require(std::string((std::istreambuf_iterator<char>(in)), {}) == original, "Operator must not rewrite allow.json."); }
+
+    // Policy is re-read for every action; a stale 'allowed' row grants nothing.
+    const auto requireDenied = [&] {
+        const int before = hub.stopCommands;
+        bool denied = false;
+        try { service.stopUsingOtherDevice(selected); } catch (const std::exception&) { denied = true; }
+        require(denied && hub.stopCommands == before, "Policy/identity mismatch must prevent STOP USING entirely.");
+    };
+    hub.occupy(owner);
+    writePolicy("Different model", "SERIAL-1");
+    requireDenied();
+    writePolicy("Rutoken lite", "WRONG-SERIAL");
+    requireDenied();
+    writePolicy("Rutoken lite", "SERIAL-1", false);
+    requireDenied();
+    writePolicy("Rutoken lite", "SERIAL-1");
+
+    // OK alone is not proof of release: a foreign owner still connected must fail.
+    hub.occupy(owner, false);
+    bool noTransitionDenied = false;
+    try { service.stopUsingOtherDevice(selected, L"operator-test-no-transition"); }
+    catch (const std::exception& error) {
+        noTransitionDenied = std::string(error.what()).find("did not confirm token release") != std::string::npos;
+    }
+    require(noTransitionDenied && hub.stopCommands == 2, "Unchanged foreign owner must never be reported as disconnected.");
+    hub.occupy(owner, false, L"FAILED access denied");
+    bool failedDenied = false;
+    try { service.stopUsingOtherDevice(selected); } catch (const std::exception&) { failedDenied = true; }
+    require(failedDenied && hub.stopCommands == 3, "Hub rejection must be reported without repeating STOP.");
+    hub.occupy(owner, true, L"FAILED late reply");
+    require(service.stopUsingOtherDevice(selected).find(L"свободен") != std::wstring::npos && hub.stopCommands == 4,
+        "Observed release may confirm success even after an erroneous failure reply.");
+
+    // A truncated reply must never be merged with the previously displayed state.
+    for (const auto* badInfo : { L"OK", L"PRODUCT: Rutoken lite\n", L"IN USE BY: NO ONE\n",
+        L"PRODUCT:\nIN USE BY: NO ONE\n" }) {
+        hub.occupy(owner);
+        hub.overrideInfo(std::wstring(badInfo) + L"SERIAL: SERIAL-1\n");
+        requireDenied();
+    }
+    hub.occupy(owner);
+    hub.setStopVerification(1);
+    int before = hub.stopCommands;
+    require(service.stopUsingOtherDevice(selected).find(L"свободен") != std::wstring::npos && hub.stopCommands == before + 1,
+        "A transient INFO error must be retried without repeating STOP USING.");
+    hub.occupy(owner);
+    hub.setStopVerification(0, false, true);
+    before = hub.stopCommands;
+    require(service.stopUsingOtherDevice(selected).find(L"свободен") != std::wstring::npos && hub.stopCommands == before + 1,
+        "Lost command acknowledgement must be reconciled from fresh INFO, without a second STOP.");
+
+    const auto requireUnconfirmed = [&] {
+        const int count = hub.stopCommands;
+        bool failed = false;
+        try { service.stopUsingOtherDevice(selected); } catch (const std::exception&) { failed = true; }
+        require(failed && hub.stopCommands == count + 1, "Unverified release must fail after exactly one STOP command.");
+    };
+    hub.occupy(owner);
+    hub.setStopVerification(0, true);
+    requireUnconfirmed();
+    hub.occupy(owner);
+    hub.setStopVerification(0, false, false, L"DOMAIN\\third AT WRK-3");
+    requireUnconfirmed();
+    hub.occupy(owner);
+    hub.setStopVerification(0, false, false, {}, L"NEW-PHYSICAL-TOKEN");
+    requireUnconfirmed();
+    hub.configure(L"Rutoken lite", L"SERIAL-1");
+    hub.occupy(L"DOMAIN\\third AT WRK-3");
+    selected.infoInUseBy = owner;
+    requireDenied();
+    selected.infoInUseBy.clear();
+
+    // SYSTEM placeholders must be resolved from a fresh LIST, not UI history.
+    hub.occupy(L"DOMAIN\\third AT WRK-3");
+    hub.overrideInfo(L"PRODUCT: Rutoken lite\nSERIAL: SERIAL-1\nIN USE BY: SYSTEM AT WRK-SERVICE\n");
+    selected.infoInUseBy = owner;
+    requireDenied();
+    selected.infoInUseBy.clear();
+
+    // The same Windows account on another PC is a foreign connection: no own
+    // timer/VPN cleanup and no ordinary-client release is permitted.
+    hub.occupy(PolicyManager::currentUserName() + L" AT 10.0.0.3 (ANOTHER-PC)");
+    before = hub.stopCommands;
+    bool remoteAccountDenied = false;
+    try { service.stopUsingOwnedDevice(selected); } catch (const std::exception&) { remoteAccountDenied = true; }
+    require(remoteAccountDenied && hub.stopCommands == before, "Same account on another computer is not locally owned.");
+    bool remoteUseDenied = false;
+    try { service.useDevice(selected); } catch (const std::exception&) { remoteUseDenied = true; }
+    require(remoteUseDenied && hub.useCommands == 0, "A token used by the same account on another PC must not be reported as locally connected.");
+    size_t observedSteps = 0;
+    require(service.stopUsingOtherDevice(selected, L"operator-test-same-account",
+        [&](size_t, size_t total, const std::wstring&) { observedSteps = total; }).find(L"свободен") != std::wstring::npos &&
+        observedSteps == 3 && hub.stopCommands == before + 1,
+        "Same account on another PC must use the foreign-owner path, without local VPN/timer cleanup.");
+
+    bool successAudit = false;
+    bool failureAudit = false;
+    for (const auto& record : identityTestAuditRecords()) {
+        if (record.action != L"OPERATOR STOP OTHER" || record.endpoint != hub.endpoint) continue;
+        if (record.details.find(L"operator-test-success") != std::wstring::npos && record.result == L"OK" &&
+            record.details.find(L"previousOwner=DOMAIN\\other") != std::wstring::npos &&
+            record.details.find(L"actor=" + PolicyManager::currentUserName()) != std::wstring::npos) successAudit = true;
+        if (record.details.find(L"operator-test-no-transition") != std::wstring::npos && record.result == L"ERROR") failureAudit = true;
+        require(record.details.find(L"operator-test-no-transition") == std::wstring::npos || record.result != L"OK",
+            "No successful audit event may be written without confirmed release.");
+    }
+    require(successAudit && failureAudit, "Operator audit must record actor, former owner, endpoint, and outcome.");
+    std::remove(fileName);
+}
+
 void testUsageParsing() {
     DeviceUsageInfo freeUsage = DeviceParser::parseUsage(L"NO ONE", L"DOMAIN\\ivanov");
     require(freeUsage.statusText == L"Свободен", "NO ONE should be shown as free.");
@@ -1178,6 +1409,10 @@ void testUsageParsing() {
     DeviceUsageInfo ownUsage = DeviceParser::parseUsage(L"YOU", L"DOMAIN\\ivanov");
     require(ownUsage.statusText == L"Подключён вами", "YOU should be shown as used by current user.");
     require(ownUsage.isUsedByCurrentUser, "YOU should set isUsedByCurrentUser.");
+    require(DeviceParser::isLocalUsage(ownUsage, L"WRK-1"), "YOU must be a local connection.");
+    const auto otherPc = DeviceParser::parseUsage(L"DOMAIN\\ivanov AT 10.0.0.2 (WRK-2)", L"DOMAIN\\ivanov");
+    require(!DeviceParser::isLocalUsage(otherPc, L"WRK-1") && DeviceParser::isLocalUsage(otherPc, L"wrk-2"),
+        "Local ownership must consider the computer, not only the account name.");
 
     DeviceUsageInfo remoteUsage = DeviceParser::parseUsage(L"DOMAIN\\petrov (session) AT 10.10.10.5", L"DOMAIN\\ivanov");
     require(remoteUsage.statusText == L"Занят", "Remote user should be shown as busy.");
@@ -1280,6 +1515,7 @@ private:
 
 void testUsageSyncOfflinePersistenceAndMetadata() {
     UsageSyncFixture f(L"metadata");
+    f.device.serverAddress = L"10.14.0.74";
     const UsageStateRecord original = f.sync.markUsed(f.device, f.user, L"203.0.113.10",
         L"vpn-one", L"VPN - Компания", L"CONNECT-TEST");
     require(f.shared.snapshot().empty(), "Connecting must not synchronously write the shared file.");
@@ -1289,6 +1525,7 @@ void testUsageSyncOfflinePersistenceAndMetadata() {
         "The queue and local timer must survive restarting the application.");
     require(reopened.synchronize([](const UsageStateRecord&) { return true; }), "Synchronization should succeed.");
     const UsageStateRecord sent = f.shared.snapshot().at(0);
+    require(sent.hubIp == f.device.serverAddress, "Timer must preserve hub IP.");
     require(sent.updatedAt == original.updatedAt && sent.eventFileTime == original.eventFileTime &&
         sent.publicIp == original.publicIp && sent.vpnProfileId == original.vpnProfileId &&
         sent.vpnProfileName == original.vpnProfileName && sent.connectionId == original.connectionId &&
@@ -1396,6 +1633,19 @@ void testUsageSyncConcurrentChangesRemainQueued() {
 }
 
 void testUsageSyncReconciliationAndInvalidFiles() {
+    {
+        UsageSyncFixture split(L"partial");
+        auto other = split.device;
+        other.endpoint += L"2";
+        split.sync.markUsed(split.device, split.user);
+        split.sync.markUsed(other, split.user);
+        require(!split.sync.synchronize([&](const UsageStateRecord& r) {
+            if (r.endpoint == split.device.endpoint) throw std::runtime_error("Unavailable");
+            return true;
+        }), "Unresolved timer must be retried.");
+        require(split.sync.pendingCount() == 1 && split.shared.snapshot().size() == 1 &&
+            split.shared.snapshot().front().endpoint == other.endpoint, "One unavailable hub must not block another.");
+    }
     UsageSyncFixture f(L"recovery");
     f.sync.markUsed(f.device, f.user);
     require(f.sync.synchronize([](const UsageStateRecord&) { return true; }), "Initial timer should synchronize.");
@@ -2062,6 +2312,8 @@ void testAtomicDifferentVpnMappingsForMultipleDevices() {
 
     DeviceRule alpha;
     alpha.endpoint = L"HUB-Gr-2.1";
+    alpha.hubIp = L"10.14.0.74";
+    alpha.product = L"Rutoken";
     alpha.vpnProfileId = alphaProfile.id;
     DeviceRule beta;
     beta.endpoint = L"HUB-Gr-2.2";
@@ -2075,6 +2327,9 @@ void testAtomicDifferentVpnMappingsForMultipleDevices() {
     PolicyManager updated(L"policy-vpn-mappings-test.json");
     VpnProfile resolved;
     ParsedDevice alphaDevice{ L"HUB-Gr-2.1", L"ALPHA", L"Rutoken", L"NO ONE" };
+    alphaDevice.serverAddress = alpha.hubIp;
+    alphaDevice.endpoint = L"RENAMED-Gr-2.1";
+    alpha.endpoint = alphaDevice.endpoint;
     ParsedDevice betaDevice{ L"HUB-Gr-2.2", L"BETA", L"Rutoken", L"NO ONE" };
     require(updated.tryGetVpnProfileForDevice(alphaDevice, resolved) &&
         resolved.id == alphaProfile.id,
@@ -2310,14 +2565,66 @@ void testUsageSessionsFromAuditLog() {
     std::vector<AuditRecord> twoComputers = records;
     for (AuditRecord& record : twoComputers) {
         record.computer = L"PC-2";
+        record.endpoint = L"OTHER-" + record.endpoint;
     }
     twoComputers.insert(twoComputers.end(), records.begin(), records.end());
     require(buildUsageSessions(twoComputers, L"PC-1", dayStart, dayEnd).size() == 8,
-        "The same user on two computers must give separate sessions.");
+        "The same user on two computers with different tokens must give separate sessions.");
 
     require(formatUsageDuration(65 * 60) == L"1 ч 05 мин" && formatUsageDuration(12 * 60) == L"12 мин" &&
         formatUsageDuration(30) == L"менее 1 мин", "Durations must be formatted in Russian.");
     require(formatAuditTime(dayStart + 9 * 3600 + 5 * 60) == L"20.10.2026 09:05", "Time must be formatted for the report.");
+}
+
+void testUsageReportOwnerTransitions() {
+    std::vector<AuditRecord> records;
+    const auto add = [&](const wchar_t* time, const wchar_t* user, const wchar_t* computer,
+        const wchar_t* action, const wchar_t* result = L"OK") {
+        AuditRecord record;
+        require(parseAuditTime(time, record.time), "Transition fixture time must parse.");
+        record.timestamp = time; record.user = user; record.computer = computer;
+        record.action = action; record.result = result; record.endpoint = L"HUB-Gr-1.1";
+        records.push_back(record);
+    };
+    add(L"2026-11-19 10:48:51", L"A", L"PC-1", L"USE");
+    add(L"2026-11-19 10:48:55", L"A", L"PC-1", L"STOP USING OWN");
+    add(L"2026-11-24 14:23:50", L"A", L"PC-1", L"USE");
+    add(L"2026-11-24 14:44:51", L"A", L"PC-1", L"STOP USING OWN");
+    add(L"2026-11-24 16:00:25", L"A", L"PC-1", L"USE");
+    add(L"2026-11-24 16:20:27", L"A", L"PC-1", L"USAGE TIMER");
+    add(L"2026-11-25 09:02:39", L"B", L"PC-2", L"USE");
+    add(L"2026-11-25 09:03:19", L"B", L"PC-2", L"STOP USING OWN");
+    add(L"2026-11-25 09:13:39", L"A", L"PC-1", L"USE");
+    add(L"2026-11-25 09:33:44", L"A", L"PC-1", L"USAGE TIMER");
+    add(L"2026-11-25 10:05:26", L"A", L"PC-1", L"STOP USING OWN");
+    long long start = 0, end = 0;
+    parseAuditTime(L"2026-11-19 00:00:00", start);
+    parseAuditTime(L"2026-11-26 00:00:00", end);
+    auto sessions = buildUsageSessions(records, L"", start, end);
+    long long known = 0, estimated = 0;
+    size_t count = 0;
+    for (const auto& session : sessions) {
+        if (session.user != L"A") continue;
+        ++count;
+        if (session.endReason == SessionEnd::OwnerChanged) estimated += sessionSecondsInPeriod(session, start, end);
+        else known += sessionSecondsInPeriod(session, start, end);
+    }
+    require(count == 4 && known == 4372 && estimated == 61334,
+        "Overnight fixture must split on another owner's USE, preserve the morning reconnect, and separate upper estimates.");
+    records.clear();
+    add(L"2026-11-25 09:00:00", L"A", L"PC-1", L"USE");
+    add(L"2026-11-25 09:10:00", L"A", L"PC-2", L"USE");
+    add(L"2026-11-25 09:20:00", L"A", L"PC-1", L"STOP USING OWN");
+    add(L"2026-11-25 09:30:00", L"OPERATOR", L"PC-3", L"OPERATOR STOP OTHER", L"ERROR");
+    add(L"2026-11-25 09:40:00", L"OPERATOR", L"PC-3", L"OPERATOR STOP OTHER");
+    sessions = buildUsageSessions(records, L"", start, end);
+    require(sessions.size() == 2 && sessions[0].endReason == SessionEnd::OwnerChanged &&
+        sessionSecondsInPeriod(sessions[0], start, end) == 600 && sessions[1].endReason == SessionEnd::Forced &&
+        sessionSecondsInPeriod(sessions[1], start, end) == 1800,
+        "Same account on another PC is an owner change; late old STOP and failed operator actions must not close the new session.");
+    require(UsageEventLog::isUsageEvent(L"OPERATOR STOP OTHER", L"OK") &&
+        !UsageEventLog::isUsageEvent(L"OPERATOR STOP OTHER", L"ERROR"),
+        "Only confirmed Operator releases must reach the shared usage log.");
 }
 
 void testUsageReportHtmlEscapesData() {
@@ -2398,7 +2705,8 @@ void testVpnChoiceNameMatching() {
 // <local audit log folder> <computer> <user> <days> <output.html> renders a report
 // from real logs without running the tests.
 int writeSampleUsageReport(int argc, wchar_t** argv) {
-    if (argc != 8) {
+    const bool explicitPeriod = std::wstring(argv[1]) == L"--usage-report-period";
+    if ((!explicitPeriod && argc != 8) || (explicitPeriod && argc != 10)) {
         std::cerr << "Usage: --usage-report <shared> <local> <computer> <user> <days> <output.html>\n";
         return 2;
     }
@@ -2413,17 +2721,27 @@ int writeSampleUsageReport(int argc, wchar_t** argv) {
     request.localComputer = argv[4];
     request.localUser = argv[5];
     parseAuditTime(text, request.generatedAt);
-    request.periodEnd = request.generatedAt;
-    request.periodStart = request.generatedAt - std::stoll(argv[6]) * 86400LL;
-    request.periodTitle = L"Последние " + std::wstring(argv[6]) + L" дн.";
-    const std::string html = renderUsageReportHtml(collectUsageReport(request));
-    std::ofstream stream(argv[7], std::ios::binary);
+    if (explicitPeriod) {
+        if (!parseAuditTime(std::wstring(argv[6]) + L" 00:00:00", request.periodStart) ||
+            !parseAuditTime(std::wstring(argv[7]) + L" 00:00:00", request.periodEnd) || request.periodEnd <= request.periodStart)
+            throw std::runtime_error("Invalid report period.");
+        request.periodTitle = L"Период";
+    }
+    else {
+        request.periodEnd = request.generatedAt;
+        request.periodStart = request.generatedAt - std::stoll(argv[6]) * 86400LL;
+        request.periodTitle = L"Последние " + std::wstring(argv[6]) + L" дн.";
+    }
+    auto input = collectUsageReport(request);
+    if (explicitPeriod) input.initialUser = argv[8];
+    const std::string html = renderUsageReportHtml(input);
+    std::ofstream stream(argv[explicitPeriod ? 9 : 7], std::ios::binary);
     stream.write(html.data(), static_cast<std::streamsize>(html.size()));
     return stream ? 0 : 1;
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc > 1 && std::wstring(argv[1]) == L"--usage-report") {
+    if (argc > 1 && (std::wstring(argv[1]) == L"--usage-report" || std::wstring(argv[1]) == L"--usage-report-period")) {
         return writeSampleUsageReport(argc, argv);
     }
     try {
@@ -2443,6 +2761,7 @@ int wmain(int argc, wchar_t** argv) {
         testSerialParsing();
         testIdentityPolicyStorage();
         testIncidentRenameAndReplacement();
+        testOperatorDisconnect();
         testUsageParsing();
         testUsageStateStore();
         testUsageSyncOfflinePersistenceAndMetadata();
@@ -2471,6 +2790,7 @@ int wmain(int argc, wchar_t** argv) {
         testVpnChoiceNameMatching();
         testUsageEventLogQueueAndFlush();
         testUsageSessionsFromAuditLog();
+        testUsageReportOwnerTransitions();
         testUsageReportHtmlEscapesData();
         testUsageElapsedUsesUtcAndLegacyText();
         testBackgroundSyncSchedule();

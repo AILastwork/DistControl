@@ -20,6 +20,8 @@
 namespace {
 #ifdef DISKCONTROL_ADMIN
 constexpr const wchar_t* kAppTitle = L"DistControl Admin";
+#elif defined(DISKCONTROL_OPERATOR)
+constexpr const wchar_t* kAppTitle = L"DistControl Operator";
 #else
 constexpr const wchar_t* kAppTitle = L"DistControl";
 #endif
@@ -260,6 +262,11 @@ int runApplication(HINSTANCE instance, int showCommand) {
         return UsageStateSync::runBackgroundSync(
             options.sharedUsagePath, options.localUsagePath, options.pipeName);
     }
+#ifdef DISKCONTROL_OPERATOR
+    if (!options.policyPath.empty() || !options.computerName.empty() || options.forceDisconnectAll) {
+        throw std::runtime_error("Operator client uses the current user's allow.json; policy overrides and bulk commands are disabled.");
+    }
+#endif
     if (!options.policyPath.empty()) {
         PolicyManager::setConfigPathOverride(options.policyPath);
     }
@@ -289,6 +296,13 @@ int runApplication(HINSTANCE instance, int showCommand) {
     const DWORD interactiveClientMutexError = GetLastError();
     if ((interactiveClientMutex && interactiveClientMutexError == ERROR_ALREADY_EXISTS) ||
         (!interactiveClientMutex && interactiveClientMutexError == ERROR_ACCESS_DENIED)) {
+#ifdef DISKCONTROL_OPERATOR
+        HWND existing = FindWindowW(kClientWindowClass, nullptr);
+        if (!existing || !GetPropW(existing, L"DistControl.Operator")) {
+            MessageBoxW(nullptr, L"Сначала закройте обычный DistControl (в том числе в трее), затем запустите DistControl.Operator.exe.",
+                kAppTitle, MB_OK | MB_ICONINFORMATION);
+        }
+#endif
         activateExistingClientWindow();
         if (interactiveClientMutex) {
             CloseHandle(interactiveClientMutex);

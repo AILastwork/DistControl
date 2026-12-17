@@ -201,7 +201,7 @@ std::vector<ParsedDevice> DeviceParser::parseList(const std::wstring& text) {
 
 std::wstring DeviceParser::parseServerAddress(const std::wstring& text) {
     const std::wregex addressPattern(
-        LR"((^|[\r\n])\s*ADDRESS\s*:\s*((?:\d{1,3}\.){3}\d{1,3})(?:\s|\(|$))",
+        LR"((^|[\r\n])\s*ADDRESS\s*:\s*((?:\d{1,3}\.){3}\d{1,3})(?::\d+)?(?:\s|\(|$))",
         std::regex_constants::icase);
     std::wsmatch match;
     if (!std::regex_search(text, match, addressPattern) || match.size() < 3) {
@@ -212,7 +212,7 @@ std::wstring DeviceParser::parseServerAddress(const std::wstring& text) {
 
 void DeviceParser::applyDeviceInfo(ParsedDevice& device, const std::wstring& text) {
     const auto readField = [&text](const wchar_t* field) -> std::wstring {
-        const std::wregex pattern(std::wstring(LR"((^|\n|\r)\s*)") + field + LR"(\s*:\s*([^\r\n]+))",
+        const std::wregex pattern(std::wstring(LR"((^|\n|\r)[ \t]*)") + field + LR"([ \t]*:[ \t]*([^\r\n]+))",
             std::regex_constants::icase);
         std::wsmatch match;
         if (std::regex_search(text, match, pattern) && match.size() >= 3) {
@@ -241,6 +241,16 @@ void DeviceParser::applyDeviceInfo(ParsedDevice& device, const std::wstring& tex
         }
         device.inUseBy = infoUsage;
     }
+}
+
+bool DeviceParser::isLocalUsage(const DeviceUsageInfo& usage, const std::wstring& computerName) {
+    if (!usage.isUsedByCurrentUser) return false;
+    if (usage.locationText.empty()) return true; // dkclient's YOU / local owner.
+    const std::wstring location = trim(usage.locationText);
+    if (equalsIgnoreCase(location, computerName)) return true;
+    const size_t open = location.rfind(L'(');
+    return open != std::wstring::npos && location.back() == L')' &&
+        equalsIgnoreCase(trim(location.substr(open + 1, location.size() - open - 2)), computerName);
 }
 
 DeviceUsageInfo DeviceParser::parseUsage(const std::wstring& inUseBy, const std::wstring& currentUserName) {

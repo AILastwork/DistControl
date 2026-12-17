@@ -84,6 +84,11 @@
       <AdditionalDependencies>comctl32.lib;rasapi32.lib;winhttp.lib;ws2_32.lib;iphlpapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <ResourceCompile>
+      <PreprocessorDefinitions>DISKCONTROL_ADMIN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\DiskControl\AuditLogger.cpp" />
     <ClCompile Include="..\DiskControl\DeviceAccessService.cpp" />

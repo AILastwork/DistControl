@@ -13,5 +13,10 @@ exit /b 1
 rem The Codex shell can expose both PATH and Path. MSBuild on .NET Framework
 rem fails when it inherits duplicate environment keys, so keep the normal Path.
 set PATH=
+if /I "%~2"=="Operator" goto operator
 "%MSBUILD%" "%~dp0DiskControl.sln" /m /p:Configuration=%CONFIG% /p:Platform=x64
+exit /b %ERRORLEVEL%
+
+:operator
+"%MSBUILD%" "%~dp0DiskControl.sln" /m /p:Configuration=%CONFIG% /p:Platform=x64 /p:ClientFlavor=Operator
 exit /b %ERRORLEVEL%

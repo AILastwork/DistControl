@@ -529,6 +529,15 @@ JsonValue makeObject(std::map<std::wstring, JsonValue> values = {}) {
 }
 
 
+bool matchesLocation(const std::wstring& endpoint, const std::wstring& hubIp, const ParsedDevice& device) {
+    if (hubIp.empty()) return !endpoint.empty() && equalsIgnoreCase(endpoint, device.endpoint);
+    if (hubIp != device.serverAddress) return false;
+    const auto dot = endpoint.rfind(L'.');
+    const auto current = device.endpoint.rfind(L'.');
+    return dot != std::wstring::npos && current != std::wstring::npos &&
+        dot + 1 < endpoint.size() && endpoint.substr(dot) == device.endpoint.substr(current);
+}
+
 bool ruleMatchesDevice(const JsonValue& ruleValue, const ParsedDevice& device) {
     if (ruleValue.type != JsonValue::Type::Object) {
         return false;
@@ -536,7 +545,7 @@ bool ruleMatchesDevice(const JsonValue& ruleValue, const ParsedDevice& device) {
     const std::wstring serial = stringValue(ruleValue.find(L"serial"));
     const std::wstring product = stringValue(ruleValue.find(L"product"));
     return (serial.empty()
-        ? equalsIgnoreCase(stringValue(ruleValue.find(L"endpoint")), device.endpoint)
+        ? matchesLocation(stringValue(ruleValue.find(L"endpoint")), stringValue(ruleValue.find(L"hubIp")), device)
         : !device.serial.empty() && equalsIgnoreCase(serial, device.serial)) &&
         (product.empty() || equalsIgnoreCase(product, device.product));
 }
@@ -551,6 +560,7 @@ JsonValue makeDeviceRule(const ParsedDevice& device, const std::wstring& vpnProf
         rule.objectValue[L"vpnProfile"] = makeString(vpnProfileId);
     }
     if (!device.serial.empty()) rule.objectValue[L"serial"] = makeString(device.serial);
+    if (!device.serverAddress.empty()) rule.objectValue[L"hubIp"] = makeString(device.serverAddress);
     return rule;
 }
 
@@ -566,6 +576,7 @@ std::vector<DeviceRule> rulesFromJsonArray(const JsonValue* devices, bool strict
         }
         DeviceRule rule;
         rule.endpoint = stringValue(device.find(L"endpoint"));
+        rule.hubIp = stringValue(device.find(L"hubIp"));
         rule.nickname = stringValue(device.find(L"nickname"));
         rule.product = stringValue(device.find(L"product"));
         rule.vpnProfileId = stringValue(device.find(L"vpnProfile"));
@@ -959,7 +970,7 @@ std::wstring PolicyManager::applyDeviceAccessChanges(
                 [&removed](const JsonValue& rule) {
                     return rule.type == JsonValue::Type::Object &&
                         (ruleMatchesDevice(rule, removed) ||
-                            equalsIgnoreCase(stringValue(rule.find(L"endpoint")), removed.endpoint));
+                            (!rule.find(L"hubIp") && equalsIgnoreCase(stringValue(rule.find(L"endpoint")), removed.endpoint)));
                 }),
             rules.arrayValue.end());
     }
@@ -981,13 +992,14 @@ std::wstring PolicyManager::applyDeviceAccessChanges(
         for (JsonValue& rule : rules.arrayValue) {
             if (rule.type == JsonValue::Type::Object &&
                 (ruleMatchesDevice(rule, added) ||
-                    equalsIgnoreCase(stringValue(rule.find(L"endpoint")), added.endpoint))) {
+                    (!rule.find(L"hubIp") && equalsIgnoreCase(stringValue(rule.find(L"endpoint")), added.endpoint)))) {
                 existingRule = &rule;
                 break;
             }
         }
         if (existingRule) {
             existingRule->objectValue[L"endpoint"] = makeString(added.endpoint);
+            if (!added.serverAddress.empty()) existingRule->objectValue[L"hubIp"] = makeString(added.serverAddress);
             existingRule->objectValue[L"nickname"] = makeString(added.nickname);
             existingRule->objectValue[L"product"] = makeString(added.product);
             if (!added.serial.empty()) existingRule->objectValue[L"serial"] = makeString(added.serial);
@@ -1263,13 +1275,14 @@ std::wstring PolicyManager::saveVpnAssignmentsForDevices(
     for (const DeviceRule& deviceAssignment : deviceAssignments) {
         ParsedDevice device;
         device.endpoint = deviceAssignment.endpoint;
+        device.serverAddress = deviceAssignment.hubIp;
         device.product = deviceAssignment.product;
         device.serial = deviceAssignment.serial;
+        const bool legacySelector = deviceAssignment.product.empty() && deviceAssignment.serial.empty() && deviceAssignment.hubIp.empty();
         JsonValue* matchedRule = nullptr;
         for (JsonValue& rule : rules.arrayValue) {
             // The administrative bulk API also accepts legacy endpoint-only
             // selectors. These select an existing mapping and never grant access.
-            const bool legacySelector = deviceAssignment.product.empty() && deviceAssignment.serial.empty();
             if (legacySelector
                 ? rule.type == JsonValue::Type::Object &&
                     equalsIgnoreCase(stringValue(rule.find(L"endpoint")), deviceAssignment.endpoint)
@@ -1280,6 +1293,10 @@ std::wstring PolicyManager::saveVpnAssignmentsForDevices(
         }
         if (!matchedRule) {
             throw std::runtime_error("Device must be assigned to the user before selecting a VPN profile.");
+        }
+        if (!legacySelector && !device.serverAddress.empty()) {
+            matchedRule->objectValue[L"hubIp"] = makeString(device.serverAddress);
+            matchedRule->objectValue[L"endpoint"] = makeString(device.endpoint);
         }
         if (deviceAssignment.vpnProfileId.empty()) {
             matchedRule->objectValue.erase(L"vpnProfile");
@@ -1419,7 +1436,7 @@ DeviceAccessEvaluation PolicyManager::evaluateByRules(const ParsedDevice& device
     DeviceAccessEvaluation result;
     bool knownIdentity = false;
     for (const DeviceRule& rule : rules) {
-        const bool sameEndpoint = !rule.endpoint.empty() && equalsIgnoreCase(rule.endpoint, device.endpoint);
+        const bool sameEndpoint = matchesLocation(rule.endpoint, rule.hubIp, device);
         const bool identityMatches = rule.serial.empty() ? sameEndpoint
             : !device.serial.empty() && equalsIgnoreCase(rule.serial, device.serial);
         const bool productMatches = rule.product.empty() || equalsIgnoreCase(rule.product, device.product);

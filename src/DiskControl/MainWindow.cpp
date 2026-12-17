@@ -73,6 +73,7 @@ constexpr UINT_PTR IDT_DELAYED_REFRESH = 2001;
 constexpr UINT_PTR IDT_USAGE_WATCHDOG = 2002;
 constexpr UINT_PTR IDT_USAGE_SYNC = 2003;
 constexpr UINT_PTR IDT_AUTO_REFRESH = 2004;
+constexpr UINT_PTR IDT_PROGRESS_HEARTBEAT = 2005;
 constexpr UINT kRefreshRetryDelayMs = 3000;
 constexpr unsigned int kMaximumAutomaticRefreshRetries = 10;
 constexpr UINT WM_REFRESH_COMPLETE = WM_APP + 1;
@@ -115,6 +116,12 @@ bool containsAscii(const char* text, const char* needle) {
 }
 
 std::wstring userFriendlyErrorMessage(const char* error) {
+    if (containsAscii(error, "Token owner changed"))
+        return L"Владелец токена изменился. Обновите список и повторите отключение.";
+    if (containsAscii(error, "Device identity changed"))
+        return L"На порту изменилось устройство. Обновите список перед следующей операцией.";
+    if (containsAscii(error, "DEVICE INFO response is incomplete"))
+        return L"Служба не передала полные сведения об устройстве и владельце. Результат операции не подтверждён; обновите список.";
     if (containsAscii(error, "VPN profile is disabled")) {
         return L"VPN-профиль для этого токена отключён администратором. Токен не подключён.";
     }
@@ -975,10 +982,7 @@ INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPA
             if (!commitBulkVpnEditor(dialog, *data)) {
                 return TRUE;
             }
-            if (!data->changed) {
-                EndDialog(dialog, IDCANCEL);
-                return TRUE;
-            }
+            // Explicit Save also upgrades existing endpoint-only mappings with hub IPs.
             try {
                 data->savedRevision = data->service->saveVpnAssignmentsForDevices(
                     data->profiles, data->devices, data->userName, data->expectedRevision);
@@ -1773,6 +1777,10 @@ std::wstring adminEndpointGroupName(const DeviceViewModel& device) {
     if (lowered.find(L"usb64") != std::wstring::npos) {
         hubType = L"USB 64";
     }
+    else if (lowered.find(L"usb48") != std::wstring::npos ||
+             lowered.find(L"usb-over-ip-48") != std::wstring::npos) {
+        hubType = L"USB 48";
+    }
     else if (lowered.find(L"usb32") != std::wstring::npos) {
         hubType = L"USB 32";
     }
@@ -1958,6 +1966,9 @@ LRESULT CALLBACK MainWindow::windowProc(HWND hwnd, UINT message, WPARAM wParam, 
 LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_CREATE:
+#ifdef DISKCONTROL_OPERATOR
+        SetPropW(hwnd_, L"DistControl.Operator", reinterpret_cast<HANDLE>(1));
+#endif
         createControls();
         SetTimer(hwnd_, IDT_USAGE_WATCHDOG, 1000, nullptr);
         SetTimer(hwnd_, IDT_USAGE_SYNC, 5000, nullptr);
@@ -2037,6 +2048,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         layoutControls();
         return 0;
     case WM_TIMER:
+        if (wParam == IDT_PROGRESS_HEARTBEAT) {
+            renderProgress();
+            return 0;
+        }
         if (wParam == IDT_USAGE_SYNC) {
             if (!tokenActionRunning_ && !closing_) {
                 try {
@@ -2144,14 +2159,18 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                     const DeviceUsageInfo usage = DeviceParser::parseUsage(
                         device->inUseBy, PolicyManager::currentUserName());
                     std::wstring hint = L"Выбран токен «" + displayDeviceName(*device) + L"». ";
-                    if (usage.isUsedByCurrentUser) {
+                    if (DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName())) {
                         hint += L"Чтобы отключить: двойной щелчок, Enter или кнопка «Отключить».";
                     }
                     else if (usage.isFree) {
                         hint += L"Чтобы подключить: двойной щелчок, Enter или кнопка «Подключить».";
                     }
                     else {
+#ifdef DISKCONTROL_OPERATOR
+                        hint += L"Чтобы освободить токен: нажмите «Отключить у другого». Подтверждение не требуется.";
+#else
                         hint += L"Токен сейчас занят другим пользователем.";
+#endif
                     }
                     updateStatus(hint.c_str());
                 }
@@ -2310,7 +2329,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             if (auto* device = selectedDevice()) {
                 const DeviceUsageInfo usage = DeviceParser::parseUsage(device->inUseBy, PolicyManager::currentUserName());
-                if (!usage.isUsedByCurrentUser) {
+                if (!DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName())) {
                     AuditLogger::logDeviceAction(L"DENY", *device, L"DENIED", L"Выбранное устройство запрещено политикой.");
                     updateStatus(L"Можно отключить только токен, подключённый вами.");
                     return 0;
@@ -2336,6 +2355,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         KillTimer(hwnd_, IDT_USAGE_WATCHDOG);
         KillTimer(hwnd_, IDT_USAGE_SYNC);
         KillTimer(hwnd_, IDT_AUTO_REFRESH);
+        KillTimer(hwnd_, IDT_PROGRESS_HEARTBEAT);
+#ifdef DISKCONTROL_OPERATOR
+        RemovePropW(hwnd_, L"DistControl.Operator");
+#endif
         if (treeImageList_) {
             ImageList_Destroy(treeImageList_);
             treeImageList_ = nullptr;
@@ -2542,12 +2565,17 @@ void MainWindow::updateActionButton() {
     bool enabled = false;
     if (device) {
         const DeviceUsageInfo usage = DeviceParser::parseUsage(device->inUseBy, PolicyManager::currentUserName());
-        if (usage.isUsedByCurrentUser) {
+        if (DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName())) {
             text = L"Отключить";
             enabled = true;
         }
         else if (!usage.isFree) {
+#ifdef DISKCONTROL_OPERATOR
+            text = L"Отключить у другого";
+            enabled = device->allowed;
+#else
             text = L"Занят";
+#endif
         }
         else {
             enabled = device->allowed;
@@ -2782,11 +2810,15 @@ void MainWindow::layoutControls() {
         }
 
         MoveWindow(refreshButton_, margin, buttonTop, buttonWidth, buttonHeight, TRUE);
+#ifdef DISKCONTROL_OPERATOR
+        MoveWindow(useButton_, margin + buttonWidth + gap, buttonTop, 230, buttonHeight, TRUE);
+#else
         MoveWindow(useButton_, margin + buttonWidth + gap, buttonTop, 170, buttonHeight, TRUE);
+#endif
     }
 
     constexpr int refreshProgressWidth = 230;
-    constexpr int refreshPercentWidth = 62;
+    constexpr int refreshPercentWidth = 160;
     constexpr int versionWidth = 150;
     const int statusTop = height - margin - statusHeight;
     const int versionX = width - margin - versionWidth;
@@ -3132,7 +3164,7 @@ void MainWindow::manageVpnMappings() {
 #endif
 }
 
-void MainWindow::startTokenAction(DeviceViewModel device, bool connect) {
+void MainWindow::startTokenAction(DeviceViewModel device, bool connect, bool stopOther) {
     const std::wstring operationId = AuditLogger::createOperationId(connect ? L"CONNECT" : L"DISCONNECT");
     AuditLogger::trace(operationId,
         std::wstring(L"Интерфейс принял команду пользователя: ") +
@@ -3140,7 +3172,7 @@ void MainWindow::startTokenAction(DeviceViewModel device, bool connect) {
             L"», endpoint=" + device.endpoint + L".");
     if (refreshing_ && quietRefresh_) {
         AuditLogger::trace(operationId, L"Идёт фоновое обновление списка; команда будет выполнена сразу после него.");
-        queuedTokenAction_ = { device, connect, true };
+        queuedTokenAction_ = { device, connect, true, stopOther };
         updateStatus(L"Обновляем список токенов, команда выполнится через секунду...");
         return;
     }
@@ -3189,19 +3221,20 @@ void MainWindow::startTokenAction(DeviceViewModel device, bool connect) {
     KillTimer(hwnd_, IDT_DELAYED_REFRESH);
     setMainControlsEnabled(false);
     updateStatus(connect ? L"Подключение токена..." : L"Отключение токена...");
-    SetWindowTextW(refreshProgressLabel_, L"0%");
-    SendMessageW(refreshProgressBar_, PBM_SETMARQUEE, FALSE, 0);
-    SendMessageW(refreshProgressBar_, PBM_SETPOS, 0, 0);
-    ShowWindow(refreshProgressLabel_, SW_SHOW);
-    ShowWindow(refreshProgressBar_, SW_SHOW);
-    layoutControls();
+    {
+        std::lock_guard<std::mutex> lock(tokenActionMutex_);
+        pendingTokenActionProgressStep_ = 0;
+        pendingTokenActionProgressTotal_ = 0;
+        pendingTokenActionProgressText_.clear();
+    }
+    beginProgress(connect ? L"Начинаем подключение токена" : L"Начинаем отключение токена", true);
     AuditLogger::trace(operationId, L"Кнопки временно заблокированы, операция передана в фоновый поток.");
 
     if (tokenActionThread_.joinable()) {
         tokenActionThread_.join();
     }
 
-    tokenActionThread_ = std::thread([this, device, connect, operationId]() {
+    tokenActionThread_ = std::thread([this, device, connect, stopOther, operationId]() {
         std::wstring status;
         std::wstring errorText;
         bool vpnError = false;
@@ -3215,6 +3248,10 @@ void MainWindow::startTokenAction(DeviceViewModel device, bool connect) {
             if (!closing_) PostMessageW(hwnd_, WM_TOKEN_ACTION_PROGRESS, 0, 0);
         };
         try {
+#ifdef DISKCONTROL_OPERATOR
+            if (stopOther) status = service_.stopUsingOtherDevice(device, operationId, progress);
+            else
+#endif
             status = connect
                 ? service_.useDevice(device, operationId, progress)
                 : service_.stopUsingOwnedDevice(device, operationId, progress);
@@ -3395,14 +3432,12 @@ void MainWindow::updateTokenActionProgress() {
         message = pendingTokenActionProgressText_;
     }
     if (total == 0) return;
-    const int percent = static_cast<int>((std::min)(step * 100 / total, static_cast<size_t>(100)));
-    SendMessageW(refreshProgressBar_, PBM_SETMARQUEE, FALSE, 0);
-    SendMessageW(refreshProgressBar_, PBM_SETPOS, percent, 0);
-    const std::wstring percentText = std::to_wstring(percent) + L"%";
-    SetWindowTextW(refreshProgressLabel_, percentText.c_str());
-    const std::wstring status = message + L". Шаг " + std::to_wstring(step) + L" из " +
-        std::to_wstring(total) + L" (" + percentText + L").";
-    updateStatus(status.c_str(), RGB(0, 90, 170));
+    if (step != progressStep_ || total != progressTotal_ || message != progressStageText_)
+        progressStageUpdatedAt_ = GetTickCount64();
+    progressStep_ = step;
+    progressTotal_ = total;
+    progressStageText_ = message;
+    renderProgress();
 }
 
 void MainWindow::publishNetworkState() {
@@ -3580,6 +3615,7 @@ void MainWindow::runQueuedTokenAction() {
     }
     const DeviceViewModel requested = queuedTokenAction_.device;
     const bool connect = queuedTokenAction_.connect;
+    const bool stopOther = queuedTokenAction_.stopOther;
     queuedTokenAction_ = {};
 
     const auto found = std::find_if(devices_.begin(), devices_.end(),
@@ -3593,11 +3629,11 @@ void MainWindow::runQueuedTokenAction() {
         updateStatus(usage.isUsedByCurrentUser ? L"Токен уже подключён вами." : L"Токен только что занял другой пользователь.");
         return;
     }
-    if (!connect && !usage.isUsedByCurrentUser) {
+    if (!connect && (stopOther ? usage.isFree : !DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName()))) {
         updateStatus(L"Токен уже отключён.");
         return;
     }
-    startTokenAction(*found, connect);
+    startTokenAction(*found, connect, stopOther);
 }
 
 void MainWindow::exportExcel() {
@@ -4605,7 +4641,8 @@ void MainWindow::activateSelectedDevice() {
         return;
     }
     const DeviceUsageInfo usage = DeviceParser::parseUsage(device->inUseBy, PolicyManager::currentUserName());
-    if (!device->allowed && !usage.isUsedByCurrentUser) {
+    const bool ownedHere = DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName());
+    if (!device->allowed && !ownedHere) {
         AuditLogger::logDeviceAction(L"DENY", *device, L"DENIED", L"Selected device is denied by policy.");
         updateStatus(L"Выбранный токен запрещён политикой.");
         return;
@@ -4615,11 +4652,15 @@ void MainWindow::activateSelectedDevice() {
         startTokenAction(*device, true);
         return;
     }
-    if (usage.isUsedByCurrentUser) {
+    if (ownedHere) {
         startTokenAction(*device, false);
         return;
     }
 
+#ifdef DISKCONTROL_OPERATOR
+    startTokenAction(*device, false, true);
+    return;
+#endif
     std::wstring status = L"Токен занят";
     if (!usage.userText.empty()) {
         status += L": " + usage.userText;
@@ -5051,16 +5092,11 @@ void MainWindow::updateStatus(const wchar_t* text, COLORREF color) {
 void MainWindow::showRefreshProgress() {
     refreshProcessed_.store(0, std::memory_order_relaxed);
     refreshTotal_.store(0, std::memory_order_relaxed);
-    SetWindowTextW(refreshProgressLabel_, L"подготовка");
-    SendMessageW(refreshProgressBar_, PBM_SETPOS, 0, 0);
-    SendMessageW(refreshProgressBar_, PBM_SETMARQUEE, TRUE, 30);
-    ShowWindow(refreshProgressLabel_, SW_SHOW);
-    ShowWindow(refreshProgressBar_, SW_SHOW);
-    layoutControls();
+    beginProgress(L"Получаем список токенов с хаба", false);
 }
 
 void MainWindow::updateRefreshProgress() {
-    if (!refreshing_) {
+    if (!refreshing_ || quietRefresh_) {
         return;
     }
     const size_t processed = refreshProcessed_.load(std::memory_order_relaxed);
@@ -5069,17 +5105,53 @@ void MainWindow::updateRefreshProgress() {
         return;
     }
 
-    const int percent = static_cast<int>((std::min)(processed * 100 / total, static_cast<size_t>(100)));
-    SendMessageW(refreshProgressBar_, PBM_SETMARQUEE, FALSE, 0);
-    SendMessageW(refreshProgressBar_, PBM_SETPOS, percent, 0);
-    const std::wstring percentText = std::to_wstring(percent) + L"%";
-    SetWindowTextW(refreshProgressLabel_, percentText.c_str());
-    const std::wstring status = L"Обновление списка: " + percentText + L" (" +
-        std::to_wstring(processed) + L" из " + std::to_wstring(total) + L")";
-    updateStatus(status.c_str());
+    if (processed != progressStep_ || total != progressTotal_) progressStageUpdatedAt_ = GetTickCount64();
+    progressStep_ = processed;
+    progressTotal_ = total;
+    progressStageText_ = L"Проверяем состояние и доступность токенов";
+    renderProgress();
+}
+
+void MainWindow::beginProgress(const std::wstring& stage, bool tokenAction) {
+    progressStartedAt_ = GetTickCount64();
+    progressStageUpdatedAt_ = progressStartedAt_;
+    progressStageText_ = stage;
+    progressRenderedStatus_.clear();
+    progressRenderedCounter_.clear();
+    progressStep_ = progressTotal_ = 0;
+    progressIsTokenAction_ = tokenAction;
+    // Durations of network operations are unknown. Keep a continuous animation
+    // instead of stopping the marquee or presenting step counts as percentages.
+    SendMessageW(refreshProgressBar_, PBM_SETMARQUEE, TRUE, 30);
+    ShowWindow(refreshProgressLabel_, SW_SHOW);
+    ShowWindow(refreshProgressBar_, SW_SHOW);
+    SetTimer(hwnd_, IDT_PROGRESS_HEARTBEAT, 250, nullptr);
+    layoutControls();
+    renderProgress();
+}
+
+void MainWindow::renderProgress() {
+    if (!progressStartedAt_) return;
+    const ULONGLONG now = GetTickCount64();
+    std::wstring counter;
+    if (progressTotal_) counter = (progressIsTokenAction_ ? L"Этап " : L"") +
+        std::to_wstring(progressStep_) + L"/" + std::to_wstring(progressTotal_) + L" · ";
+    counter += std::to_wstring((now - progressStartedAt_) / 1000) + L" с";
+    if (counter != progressRenderedCounter_) {
+        SetWindowTextW(refreshProgressLabel_, counter.c_str());
+        progressRenderedCounter_ = counter;
+    }
+    std::wstring status = progressStageText_;
+    if (now - progressStageUpdatedAt_ >= 4000) status = L"Ожидаем ответ · " + status;
+    if (status != progressRenderedStatus_) {
+        updateStatus(status.c_str(), RGB(0, 90, 170));
+        progressRenderedStatus_ = status;
+    }
 }
 
 void MainWindow::hideRefreshProgress() {
+    KillTimer(hwnd_, IDT_PROGRESS_HEARTBEAT);
+    progressStartedAt_ = 0;
     SendMessageW(refreshProgressBar_, PBM_SETMARQUEE, FALSE, 0);
     ShowWindow(refreshProgressLabel_, SW_HIDE);
     ShowWindow(refreshProgressBar_, SW_HIDE);

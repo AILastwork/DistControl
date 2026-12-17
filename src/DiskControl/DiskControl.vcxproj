@@ -46,6 +46,10 @@
     <IntDir>$(SolutionDir)build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
     <TargetName>DistControl</TargetName>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(ClientFlavor)'=='Operator'">
+    <TargetName>DistControl.Operator</TargetName>
+    <IntDir>$(SolutionDir)build\obj\DiskControl.Operator\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
@@ -79,6 +83,14 @@
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalDependencies>comctl32.lib;rasapi32.lib;winhttp.lib;ws2_32.lib;iphlpapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(ClientFlavor)'=='Operator'">
+    <ClCompile>
+      <PreprocessorDefinitions>DISKCONTROL_OPERATOR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>DISKCONTROL_OPERATOR;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ResourceCompile>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="AuditLogger.cpp" />

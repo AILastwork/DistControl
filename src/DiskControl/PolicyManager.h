@@ -13,6 +13,7 @@ struct DeviceRule {
     std::wstring vpnProfileId;
     std::wstring serial;
     bool strictNickname = false;
+    std::wstring hubIp;
 };
 
 struct DeviceAccessEvaluation {

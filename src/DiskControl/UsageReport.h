@@ -25,6 +25,8 @@ enum class SessionEnd {
     WindowClosed, // released when DistControl was closed
     SignOut,      // released on Windows sign-out or shutdown
     VpnSwitch,    // released to connect a token with another VPN
+    OwnerChanged, // inferred upper bound: another owner started using this port
+    Forced,       // Operator verified that the token was released
     Open          // no release recorded
 };
 
@@ -55,6 +57,7 @@ struct UsageReportInput {
     long long generatedAt = 0;
     std::wstring periodTitle;
     std::wstring sourceNote;     // shown prominently, e.g. when the shared folder is unavailable
+    std::wstring initialUser;
 };
 
 // "YYYY-MM-DD HH:MM:SS" -> seconds since 1970-01-01 in the same local time;
@@ -72,6 +75,7 @@ std::vector<AuditRecord> parseAuditCsv(const std::string& utf8);
 // Sessions that do not overlap [periodStart, periodEnd) are dropped.
 std::vector<UsageSession> buildUsageSessions(std::vector<AuditRecord> records,
     const std::wstring& computer, long long periodStart, long long periodEnd);
+
 
 // Seconds of the session inside the period; open sessions count as 0.
 long long sessionSecondsInPeriod(const UsageSession& session, long long periodStart, long long periodEnd);

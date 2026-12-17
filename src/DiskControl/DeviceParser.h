@@ -32,4 +32,5 @@ public:
     static std::wstring parseServerAddress(const std::wstring& text);
     static void applyDeviceInfo(ParsedDevice& device, const std::wstring& text);
     static DeviceUsageInfo parseUsage(const std::wstring& inUseBy, const std::wstring& currentUserName);
+    static bool isLocalUsage(const DeviceUsageInfo& usage, const std::wstring& computerName);
 };

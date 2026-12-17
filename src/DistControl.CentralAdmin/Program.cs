@@ -18,8 +18,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("DistControl Central Admin")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.8.21.0")]
-[assembly: AssemblyFileVersion("0.8.21.0")]
+[assembly: AssemblyVersion("0.8.23.0")]
+[assembly: AssemblyFileVersion("0.8.23.0")]
 
 namespace DistControl.CentralAdmin
 {
@@ -462,8 +462,38 @@ namespace DistControl.CentralAdmin
             FlowLayoutPanel buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight };
             Button refresh = new Button { Text = "Обновить", AutoSize = true };
             Button save = new Button { Text = "Сохранить и применить", AutoSize = true };
+            TextBox address = new TextBox { Width = 175 };
+            Button add = new Button { Text = "Добавить концентратор", AutoSize = true };
+            add.Click += delegate
+            {
+                string endpoint = NormalizeHub(address.Text.Trim());
+                if (endpoint == null)
+                {
+                    MessageBox.Show(this, "Укажите IPv4 и при необходимости порт, например 10.14.0.74:6565.");
+                    return;
+                }
+                if (hubsText.Text.Split(new[] { ',', ';', '\r', '\n', '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries)
+                    .Any(item => NormalizeHub(item) == endpoint))
+                {
+                    hubsInfo.Text = "Уже в списке: " + endpoint;
+                    return;
+                }
+                hubsText.Text = (hubsText.Text.TrimEnd() + Environment.NewLine + endpoint).TrimStart();
+                address.Clear();
+                hubsInfo.Text = "Добавлен " + endpoint + ". Изменения ещё не применены.";
+            };
+            buttons.Controls.Add(address);
+            buttons.Controls.Add(add);
             refresh.Click += async delegate { await LoadHubsAsync(true); };
-            save.Click += async delegate { await SaveHubsAsync(); };
+            save.Click += async delegate
+            {
+                if (!String.IsNullOrWhiteSpace(address.Text))
+                {
+                    add.PerformClick();
+                    if (!String.IsNullOrWhiteSpace(address.Text)) return;
+                }
+                await SaveHubsAsync();
+            };
             buttons.Controls.Add(refresh);
             buttons.Controls.Add(save);
             root.Controls.Add(buttons, 0, 2);
@@ -784,10 +814,35 @@ namespace DistControl.CentralAdmin
             finally { if (feedback) SetBusy(false, null); }
         }
 
+        private static string NormalizeHub(string input)
+        {
+            string[] parts = input.Split(':');
+            string[] octets = parts[0].Split('.');
+            int port = 6565;
+            if (parts.Length > 2 || octets.Length != 4 ||
+                (parts.Length == 2 && (!Int32.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out port)
+                    || port < 1 || port > 65535))) return null;
+            foreach (string octet in octets)
+            {
+                byte value;
+                if (!Byte.TryParse(octet, NumberStyles.None, CultureInfo.InvariantCulture, out value) ||
+                    octet != value.ToString(CultureInfo.InvariantCulture)) return null;
+            }
+            return parts[0] + ":" + port;
+        }
+
         private async Task SaveHubsAsync()
         {
             RequireApi();
-            string value = hubsText.Text.Trim();
+            var entries = hubsText.Text.Split(new[] { ',', ';', '\r', '\n', '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            var normalized = new List<string>();
+            foreach (string entry in entries)
+            {
+                string endpoint = NormalizeHub(entry);
+                if (endpoint == null) { MessageBox.Show(this, "Некорректный адрес: " + entry); return; }
+                if (!normalized.Contains(endpoint)) normalized.Add(endpoint);
+            }
+            string value = String.Join(",", normalized.ToArray());
             string question = String.IsNullOrWhiteSpace(value)
                 ? "Список пуст. После применения клиенты удалят управляемые маршруты и отключатся от всех USB-серверов. Продолжить?"
                 : "Новый список будет применён ко всем подключённым клиентам. Служба dkclient на каждом компьютере кратковременно перезапустится. Продолжить?";
@@ -1675,7 +1730,6 @@ namespace DistControl.CentralAdmin
             connectButton.Enabled = !busy;
             publishButton.Enabled = !busy;
             assignButton.Enabled = !busy;
-            UseWaitCursor = busy;
             operationProgress.Visible = busy;
             if (busy)
             {

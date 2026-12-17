@@ -52,7 +52,7 @@ private:
     void loadProfilesForComputer(const std::wstring& computerName);
     void finishComputerLoad();
     bool selectAdminUserProfile(const std::wstring& userName, bool refreshDeviceList);
-    void startTokenAction(DeviceViewModel device, bool connect);
+    void startTokenAction(DeviceViewModel device, bool connect, bool stopOther = false);
     bool ensureVpnCredentials(const DeviceViewModel& device);
     void manageVpnMappings();
     void showUsageReport();
@@ -92,6 +92,8 @@ private:
     void updateRefreshProgress();
     void showRefreshProgress();
     void hideRefreshProgress();
+    void beginProgress(const std::wstring& stage, bool tokenAction);
+    void renderProgress();
     void finishRefresh();
     DeviceViewModel* selectedDevice();
     std::vector<DeviceViewModel> selectedDevices() const;
@@ -115,6 +117,7 @@ private:
         DeviceViewModel device;
         bool connect = false;
         bool valid = false;
+        bool stopOther = false;
     } queuedTokenAction_;
     bool quietRefresh_ = false;
     bool sessionEndReleaseDone_ = false;
@@ -150,6 +153,14 @@ private:
     HWND versionLabel_ = nullptr;
     HWND refreshProgressBar_ = nullptr;
     HWND refreshProgressLabel_ = nullptr;
+    ULONGLONG progressStartedAt_ = 0;
+    ULONGLONG progressStageUpdatedAt_ = 0;
+    std::wstring progressStageText_;
+    std::wstring progressRenderedStatus_;
+    std::wstring progressRenderedCounter_;
+    size_t progressStep_ = 0;
+    size_t progressTotal_ = 0;
+    bool progressIsTokenAction_ = false;
     DeviceAccessService service_;
     std::vector<DeviceViewModel> devices_;
     std::vector<DeviceViewModel> allDevices_;
