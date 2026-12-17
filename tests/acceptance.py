@@ -46,6 +46,8 @@ def verify(case, actual):
     if case.id == "T055" and actual.get("owner") not in ("A", "unconfirmed"):
         raise AssertionError("Missing or incorrect owner")
     if case.id == "T051":
+        if type(actual.get("seconds")) is not int or actual["seconds"] < 3600:
+            raise AssertionError("T051 requires at least one hour")
         samples = actual.get("heartbeatMs")
         if not isinstance(samples, list) or len(samples) < 200 or any(
                 type(t) not in (float, int) or not math.isfinite(t) or t < 0 for t in samples):

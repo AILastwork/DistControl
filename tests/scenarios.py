@@ -136,7 +136,7 @@ case(49, "refresh", dict(rows=200, polls=3, selected="pc91", widths=[90, 110], o
 case(50, "restore", dict(actions=["snapshot", "dnsSwitch", "restore", "switchBack"], pending=["e1"]),
      writers=[1,1,1,1], events=["e1"], registrationsLost=0, rightsChanged=False)
 case(51, "hour", dict(agents=200, devices=160, networks=150, seconds=3600, reconnect=True),
-     agents=200, devices=160, networks=150, seconds=3600, reconnect=True, lost=0)
+     agents=200, devices=160, networks=150, reconnect=True, lost=0)
 case(52, "release", dict(required=["exe", "msi", "update", "console", "html"]),
      inspected=["exe", "msi", "update", "console", "html"], distinctVersions=1, badHashes=0,
      badSignatures=0, rollback=True)

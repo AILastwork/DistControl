@@ -14,7 +14,7 @@ class TestRunner(unittest.TestCase):
                 if c.id == "T055":
                     sample["owner"] = "unconfirmed"
                 if c.id == "T051":
-                    sample.update(heartbeatMs=[100]*200, errors=0)
+                    sample.update(seconds=3600, heartbeatMs=[100]*200, errors=0)
                 verify(c, sample)
                 for field in sample:
                     corrupt = dict(sample)
@@ -30,7 +30,7 @@ class TestRunner(unittest.TestCase):
     def test_tail_latency(self):
         c = next(c for c in CASES if c.id == "T051")
         with self.assertRaises(AssertionError):
-            verify(c, dict(c.expected, heartbeatMs=[10]*189+[1001]*11, errors=0))
+            verify(c, dict(c.expected, seconds=3600, heartbeatMs=[10]*189+[1001]*11, errors=0))
 
 
 if __name__ == "__main__":

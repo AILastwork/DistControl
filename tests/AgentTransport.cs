@@ -57,7 +57,13 @@ internal static class AgentTransport
         finally { listener.Stop(); }
     }
 
-    public static void Main()
+    public static int Main()
+    {
+        try { Run(); return 0; }
+        catch (Exception error) { Console.WriteLine(error.GetBaseException().ToString()); return 1; }
+    }
+
+    private static void Run()
     {
         using (var key = new RSACng(2048))
         {
@@ -66,7 +72,8 @@ internal static class AgentTransport
             names.AddIpAddress(IPAddress.Loopback);
             request.CertificateExtensions.Add(names.Build());
             var now = DateTimeOffset.UtcNow;
-            using (var cert = request.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(1))) Probe(cert);
+            using (var transient = request.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(1)))
+            using (var cert = new X509Certificate2(transient.Export(X509ContentType.Pfx))) Probe(cert);
             Console.WriteLine("T005: agent rejected untrusted local TLS server before sending HTTP data");
         }
     }

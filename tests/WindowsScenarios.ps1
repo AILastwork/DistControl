@@ -1,13 +1,25 @@
 #Requires -Version 5.1
+param([string]$HourBuild)
 $ErrorActionPreference = 'Stop'
 $bin = (Resolve-Path "$PSScriptRoot\..\build\central").Path
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 foreach ($source in @("$PSScriptRoot\AgentTransport.cs", "$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
     $exe = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($source) + '.exe')
-    $compilerOutput = & $compiler /nologo /reference:System.Web.Extensions.dll "/reference:$bin\DistControl.Agent.exe" /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" $source
+    $inputs = @($source)
+    $options = @()
+    if ($source.EndsWith('StoreLoad.cs')) {
+        $inputs += "$PSScriptRoot\LoadLoopback.cs"
+        if ($HourBuild) {
+            $env:DC_TEST_BUILD = $HourBuild
+            $options += '--hour'
+        }
+    }
+    $compilerOutput = & $compiler /nologo /reference:System.Web.Extensions.dll "/reference:$bin\DistControl.Agent.exe" /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" @inputs
     if ($LASTEXITCODE) { throw "Compilation failed for $source $compilerOutput" }
-    $log = & $exe 2>&1
-    if ($LASTEXITCODE) { throw "Regression in $source $log" }
+    $ErrorActionPreference = 'Continue'
+    try { $log = & $exe @options 2>&1 }
+    finally { $ErrorActionPreference = 'Stop' }
+    if ($LASTEXITCODE) { throw "Regression in $source $($log -join ' ')" }
     $log | Write-Host
     Remove-Item -LiteralPath $exe
 }
