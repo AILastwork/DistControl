@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
-Add-Type -Path "$PSScriptRoot\..\build\central\DistControl.Server.exe"
+[void][Reflection.Assembly]::LoadFrom((Resolve-Path "$PSScriptRoot\..\build\central\DistControl.Server.exe").Path)
 $root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 [void][IO.Directory]::CreateDirectory($root)
 $source = Join-Path $root 'server-data.json'
