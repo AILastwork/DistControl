@@ -2,12 +2,13 @@
 $ErrorActionPreference = 'Stop'
 $bin = (Resolve-Path "$PSScriptRoot\..\build\central").Path
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-foreach ($source in @("$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
+foreach ($source in @("$PSScriptRoot\AgentTransport.cs", "$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
     $exe = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($source) + '.exe')
-    & $compiler /nologo /reference:System.Web.Extensions.dll /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" $source
-    if ($LASTEXITCODE) { throw "Compilation failed for $source" }
-    & $exe
-    if ($LASTEXITCODE) { throw "Regression in $source" }
+    $compilerOutput = & $compiler /nologo /reference:System.Web.Extensions.dll "/reference:$bin\DistControl.Agent.exe" /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" $source
+    if ($LASTEXITCODE) { throw "Compilation failed for $source $compilerOutput" }
+    $log = & $exe 2>&1
+    if ($LASTEXITCODE) { throw "Regression in $source $log" }
+    $log | Write-Host
     Remove-Item -LiteralPath $exe
 }
 

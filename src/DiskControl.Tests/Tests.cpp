@@ -1823,6 +1823,39 @@ void testUsageSyncProductionOwnerValidation() {
         "An incomplete owner response must retain the queue, not treat a token as released.");
 }
 
+void testIndependentHubRecovery() {
+    UsageSyncFixture f(L"independent-hubs");
+    ParsedDevice second = f.device;
+    second.endpoint = L"OTHER-HUB-Gr-1.2";
+    second.nickname = L"Second";
+    const auto firstSession = f.sync.markUsed(f.device, f.user, {}, L"vpn-1");
+    const auto secondSession = f.sync.markUsed(second, f.user);
+    const auto owned = [](const UsageStateRecord&) { return true; };
+    const auto offline = [&](const UsageStateRecord& r) {
+        if (r.endpoint == f.device.endpoint) throw std::runtime_error("hub unavailable");
+        return true;
+    };
+    require(!f.sync.synchronize(offline) && f.sync.pendingCount() == 1,
+        "T026: an unavailable hub must retain only its own pending change.");
+    require(f.shared.snapshot().size() == 1 && f.shared.snapshot().front().connectionId == secondSession.connectionId,
+        "T026: the second hub must synchronize independently.");
+
+    UsageStateSync restarted(f.sharedPath, f.localPath);
+    require(restarted.synchronize(owned) && restarted.synchronize(owned) &&
+        restarted.pendingCount() == 0 && f.shared.snapshot().size() == 2,
+        "T022/T027: restart and replay must publish exactly two sessions.");
+    restarted.markReleased(second, f.user);
+    require(restarted.synchronize(owned), "T028: failed to synchronize release.");
+    const auto active = f.shared.snapshot();
+    require(active.size() == 1 && active[0].connectionId == firstSession.connectionId &&
+        active[0].updatedAt == firstSession.updatedAt && active[0].vpnProfileId == L"vpn-1",
+        "T010/T028: releasing another endpoint must preserve session start and VPN.");
+    const auto freeDevice = [](const UsageStateRecord&) { return false; };
+    require(restarted.synchronize(freeDevice) && restarted.synchronize(freeDevice) &&
+        restarted.snapshot().empty() && f.shared.snapshot().empty(),
+        "T023: a confirmed free endpoint must not reappear from cache.");
+}
+
 void testUsageSyncLargeQueueAndEscaping() {
     UsageSyncFixture f(L"large");
     f.device.nickname = L"Токен «Компания» \\\"\n" + std::wstring(1, L'\x01');
@@ -2770,6 +2803,7 @@ int wmain(int argc, wchar_t** argv) {
         testUsageSyncConcurrentChangesRemainQueued();
         testUsageSyncReconciliationAndInvalidFiles();
         testUsageSyncProductionOwnerValidation();
+        testIndependentHubRecovery();
         testUsageSyncLargeQueueAndEscaping();
         testAuditCsvEscaping();
         testAssignDeviceToUser();
