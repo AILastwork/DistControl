@@ -40,6 +40,24 @@ jobs:
             Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
             throw
           }
+      - name: Load original 0.8.23 server sources for rollback test
+        uses: actions/checkout@v4
+        with:
+          ref: ea19b5ffc5534020b04d3a5075dd793aac145ad9
+          path: baseline
+          persist-credentials: false
+          sparse-checkout: |
+            src/DistControl.Server
+            server
+      - name: Verify server rollback and health
+        run: |
+          try {
+            .\baseline\server\Build-DistControlServer.ps1
+            .\tools\Test-ServerRollback.ps1 -Baseline "$PWD\baseline\server\bin\DistControl.Server.exe"
+          } catch {
+            Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
+            throw
+          }
       - name: Build Debug x64
         run: msbuild DiskControl.sln /m:2 /p:Platform=x64 /p:Configuration=Debug /p:PlatformToolset=v143
       - name: Run native tests

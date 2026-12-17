@@ -45,6 +45,9 @@ namespace DistControl.Server
                     initial = json.Deserialize<ServerData>(text);
                     if (initial.SchemaVersion < 1 || initial.SchemaVersion > 4)
                         throw new InvalidDataException("Unsupported server-data.json version.");
+                    if (initial.SchemaVersion == 4)
+                        foreach (string key in new [] { "Clients", "PendingEnrollments", "Logs", "Updates", "Audit", "Commands", "Hubs" })
+                            if (!root.ContainsKey(key)) throw new InvalidDataException("Incomplete server-data.json: " + key);
                     initial.SchemaVersion = 4;
                 }
                 Create(initial);
@@ -61,6 +64,7 @@ namespace DistControl.Server
                 committed = Read(db);
                 var result = Restore();
                 Validate(result);
+                TrackHistory(result);
                 db.Execute("COMMIT");
                 return result;
             }
@@ -118,10 +122,31 @@ namespace DistControl.Server
         {
             return new Dictionary<string, string[]> {
                 { "Clients", Serialize(value.Clients) }, { "PendingEnrollments", Serialize(value.PendingEnrollments) },
-                { "Logs", Serialize(value.Logs) }, { "Updates", Serialize(value.Updates) },
-                { "Audit", Serialize(value.Audit) }, { "Commands", Serialize(value.Commands) },
+                { "Logs", History("Logs", value.Logs) }, { "Updates", Serialize(value.Updates) },
+                { "Audit", History("Audit", value.Audit) }, { "Commands", Serialize(value.Commands) },
                 { "Hubs", new [] { json.Serialize(value.Hubs) } }
             };
+        }
+
+        // Logs and audit are append-only except when the oldest entries
+        // are trimmed. Reuse unchanged prefixes on every heartbeat.
+        private CentralLogRecord firstLog;
+        private AuditRecord firstAudit;
+
+        private void TrackHistory(ServerData data)
+        {
+            firstLog = data.Logs.FirstOrDefault();
+            firstAudit = data.Audit.FirstOrDefault();
+        }
+
+        private string[] History<T>(string name, List<T> items) where T : class
+        {
+            object first = name == "Logs" ? (object)firstLog : firstAudit;
+            if (committed == null || first == null || !Object.ReferenceEquals(first, items.FirstOrDefault()))
+                return Serialize(items);
+            string[] previous = committed[name];
+            if (previous.Length == items.Count) return previous;
+            return previous.Concat(items.Skip(previous.Length).Select(item => json.Serialize(item))).ToArray();
         }
 
         private string[] Serialize<T>(List<T> items) where T : class
@@ -180,6 +205,7 @@ namespace DistControl.Server
                 foreach (var pair in next)
                 {
                     string[] previous = committed[pair.Key];
+                    if (Object.ReferenceEquals(previous, pair.Value)) continue;
                     WriteRows(db, pair.Key, previous, pair.Value);
                     if (previous.Length != pair.Value.Length)
                         db.Execute("UPDATE collections SET size=? WHERE name=?", pair.Value.Length.ToString(), pair.Key);
@@ -188,6 +214,7 @@ namespace DistControl.Server
                 db.Execute("COMMIT");
                 committed = next;
                 generation = revision;
+                TrackHistory(value);
             }
         }
     }
