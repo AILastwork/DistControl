@@ -26,6 +26,13 @@ jobs:
       # VS 2022 provides v143. Keep the local v145 project defaults intact.
       - name: Build central components
         run: .\tools\Build-CentralComponents.ps1
+      - name: Server and updater scenario regressions
+        run: |
+          try { .\tests\WindowsScenarios.ps1 }
+          catch {
+            Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
+            throw
+          }
       - name: Test SQLite migration and restart
         run: |
           try { .\tools\Test-ServerMigration.ps1 }

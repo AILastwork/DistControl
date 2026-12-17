@@ -1,0 +1,39 @@
+#Requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+$bin = (Resolve-Path "$PSScriptRoot\..\build\central").Path
+$compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+foreach ($source in @("$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
+    $exe = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($source) + '.exe')
+    & $compiler /nologo /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" $source
+    if ($LASTEXITCODE) { throw "Compilation failed for $source" }
+    & $exe
+    if ($LASTEXITCODE) { throw "Regression in $source" }
+    Remove-Item -LiteralPath $exe
+}
+
+# Only exercise file copying on dummy data in a new temporary directory.
+$assembly = [Reflection.Assembly]::LoadFrom("$bin\DistControl.Updater.exe")
+$apply = $assembly.GetType('DistControl.Updater.Program',$true).GetMethod('Apply','Static,NonPublic')
+$root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+try {
+    $installed = [IO.Directory]::CreateDirectory("$root\installed").FullName
+    $stage = [IO.Directory]::CreateDirectory("$root\stage").FullName
+    [IO.File]::WriteAllText("$installed\client.txt",'original')
+    [IO.File]::WriteAllText("$installed\profile.txt",'preserve')
+    [IO.File]::WriteAllText("$stage\client.txt",'changed')
+    [IO.File]::WriteAllText("$stage\extra.txt",'new')
+    [IO.File]::WriteAllText("$stage\manifest.json",'{"Files":[{"Path":"client.txt"},{"Path":"extra.txt"},{"Path":"missing.txt"}]}')
+    $failed = $false
+    try { $apply.Invoke($null, [object[]]@($stage,$installed)) }
+    catch {
+        if ($_.Exception.GetBaseException() -isnot [IO.FileNotFoundException]) { throw }
+        $failed = $true
+    }
+    if (!$failed -or (Test-Path "$installed\extra.txt") -or
+        [IO.File]::ReadAllText("$installed\client.txt") -cne 'original' -or
+        [IO.File]::ReadAllText("$installed\profile.txt") -cne 'preserve' -or
+        !(Get-ChildItem "$root\backup-*\client.txt")) { throw 'T046: partial update rollback failed' }
+    Write-Host 'T046: original restored, extra removed, unrelated profile untouched'
+} finally {
+    if (Test-Path $root) { [IO.Directory]::Delete($root,$true) }
+}

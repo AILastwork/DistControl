@@ -1,0 +1,148 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using DistControl.Server;
+
+internal static class ServerScenarios
+{
+    private const string Admin = @"LAB\admin";
+    private static void Check(bool condition, string reason)
+    {
+        if (!condition) throw new Exception(reason);
+    }
+
+    private static void Reject<T>(Action action) where T : Exception
+    {
+        try { action(); }
+        catch (T) { return; }
+        throw new Exception("Expected " + typeof(T).Name);
+    }
+
+    private static EnrollResponse Register(ServerStore store, string machine, string user)
+    {
+        var request = new EnrollRequest {
+            RequestToken = Guid.NewGuid().ToString("N"), MachineName = machine,
+            UserName = user, AppVersion = "0.8.23", AgentVersion = "0.8.23"
+        };
+        var pending = store.Enroll(request, "192.0.2.1");
+        Check(!pending.Approved, "Enrollment bypassed approval");
+        store.DecideEnrollment(pending.RequestId, true, Admin);
+        var result = store.Enroll(request, "192.0.2.1");
+        Check(result.Approved && result.ClientToken.Length > 0, "No registration");
+        return result;
+    }
+
+    private static void Policies(ServerStore store, EnrollResponse a, EnrollResponse b)
+    {
+        var before = store.GetPolicy(a.ClientId, a.ClientToken);
+        var peer = store.GetPolicy(b.ClientId, b.ClientToken);
+        Reject<UnauthorizedAccessException>(() => store.GetPolicy(b.ClientId, a.ClientToken));
+        Reject<UnauthorizedAccessException>(() => store.GetPolicy(a.ClientId, b.ClientToken));
+        var change = new PolicyUpdateRequest {
+            ExpectedRevision = before.Revision, Actor = Admin,
+            PolicyJson = "{\"vpnProfiles\":[],\"userAssignments\":[{\"users\":[\"alpha\"],\"allowedDevices\":[]}]}"
+        };
+        var after = store.UpdatePolicy(a.ClientId, change);
+        Check(after.Revision != before.Revision && before.Revision.Length > 0, "Policy revision not advanced");
+        change.PolicyJson = before.PolicyJson;
+        Reject<InvalidOperationException>(() => store.UpdatePolicy(a.ClientId, change));
+        Check(store.GetPolicyForAdmin(a.ClientId).PolicyJson == after.PolicyJson &&
+              store.GetPolicyForAdmin(b.ClientId).PolicyJson == peer.PolicyJson, "Stale write or peer mutation");
+        var audit = store.ListAudit(100).Single(x => x.Action == "POLICY_UPDATED");
+        Check(audit.Actor == Admin && audit.Target == a.ClientId && audit.Details.Contains(after.Revision),
+              "Audit target, actor or revision missing");
+        Console.WriteLine("T015 T031 T040 T041 T042 T061: profile policy isolation, audit and stale write regression");
+    }
+
+    private static void Hubs(ServerStore store)
+    {
+        var request = new HubConfigurationUpdateRequest {
+            ManualHubs = "10.14.0.70,10.14.0.71,10.14.0.72,10.14.0.73,10.14.0.74,10.14.0.74:6565"
+        };
+        var saved = store.UpdateHubConfiguration(request, Admin);
+        Check(saved.ManualHubs.Split(',').SequenceEqual(Enumerable.Range(70, 5).Select(n => "10.14.0." + n + ":6565")),
+              "T033: Lost address or duplicate");
+        foreach (var invalid in new [] { "256.1.2.3", "192.0.2.1:0", "192.0.2.1:65536", "192.0.2.1:abc" })
+        {
+            request.ManualHubs = invalid;
+            Reject<InvalidDataException>(() => store.UpdateHubConfiguration(request, Admin));
+            Check(store.GetHubConfiguration().Revision == saved.Revision &&
+                  store.GetHubConfiguration().ManualHubs == saved.ManualHubs, "T033: invalid write changed hubs");
+        }
+        request.ManualHubs = "192.0.2.1:1,192.0.2.1:65535";
+        Check(store.UpdateHubConfiguration(request, Admin).ManualHubs == request.ManualHubs,
+              "T034: distinct TCP ports collapsed");
+        Console.WriteLine("T033 T034: hub validation and port boundaries");
+    }
+
+    private static void Logs(ServerStore store, EnrollResponse a, EnrollResponse b)
+    {
+        var upload = new LogUploadRequest();
+        upload.Items.Add(new LogUploadItem { Id = "evt1", FileName = "audit-20261217.csv", Text = "start" });
+        upload.Items.Add(upload.Items[0]);
+        int[] added = new int[8];
+        Parallel.For(0, added.Length, i => added[i] = store.AppendLogs(a.ClientId, a.ClientToken, upload));
+        Check(added.Sum() == 1 && store.ListLogs(a.ClientId, 10).Single().Id == "evt1" &&
+              store.ListLogs(b.ClientId, 10).Count == 0, "Duplicate delivery or cross-profile history");
+        Console.WriteLine("T007 T027 T030: concurrent replay and log filtering");
+    }
+
+    private static void Commands(ServerStore store, EnrollResponse a, EnrollResponse b)
+    {
+        var command = store.QueueForceDisconnect(a.ClientId, Admin);
+        Check(!store.GetPendingCommand(b.ClientId, b.ClientToken).Available, "Peer received command");
+        Check(store.GetPendingCommand(a.ClientId, a.ClientToken).Id == command.Id, "Wrong command delivered");
+        store.CompleteCommand(a.ClientId, a.ClientToken, command.Id,
+            new ClientCommandResultRequest { Success = false, Message = "STOP failed" });
+        store.CompleteCommand(a.ClientId, a.ClientToken, command.Id,
+            new ClientCommandResultRequest { Success = true, Message = "late" });
+        Check(store.ListClients().Single(x => x.Id == a.ClientId).CommandResult == "STOP failed" &&
+              !store.GetPendingCommand(a.ClientId, a.ClientToken).Available &&
+              store.ListAudit(100).Count(x => x.Action == "FORCE_DISCONNECT_FAILED") == 1,
+              "Duplicate command acknowledgement overwrote failure");
+        Console.WriteLine("T017 T021 T028: command delivery isolation and terminal failure");
+    }
+
+    private static void Packages(ServerStore store, EnrollResponse a, EnrollResponse b)
+    {
+        byte[] bytes = { 1, 2, 3 };
+        Reject<InvalidOperationException>(() => store.PublishUpdate("0.9.0", bytes, new string('0',64), Admin));
+        var assign = new UpdateAssignmentRequest { Version = "0.9.0", Actor = Admin };
+        Reject<System.Collections.Generic.KeyNotFoundException>(() => store.AssignUpdate(a.ClientId, assign));
+        store.PublishUpdate(assign.Version, bytes, ServerStore.HashBytes(bytes), Admin);
+        store.AssignUpdate(a.ClientId, assign);
+        store.AssignUpdate(b.ClientId, assign);
+        assign.Version = "";
+        store.AssignUpdate(b.ClientId, assign);
+        Check(store.GetUpdate(a.ClientId, a.ClientToken).Available && !store.GetUpdate(b.ClientId, b.ClientToken).Available,
+              "Cancellation not isolated");
+        Console.WriteLine("T043 T044: publication hash and assignment cancellation");
+    }
+
+    public static void Main()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "dc-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ServerStore(root);
+            var a = Register(store, "PC1", "alpha");
+            var b = Register(store, "PC1", "beta");
+            Check(a.ClientId != b.ClientId, "Two profiles shared an identity");
+            Policies(store, a, b);
+            Hubs(store);
+            Logs(store, a, b);
+            Commands(store, a, b);
+            Packages(store, a, b);
+            var policy = store.GetPolicyForAdmin(a.ClientId);
+            store.DeleteClient(b.ClientId, Admin);
+            store = new ServerStore(root);
+            Reject<UnauthorizedAccessException>(() => store.GetPolicy(b.ClientId, b.ClientToken));
+            Check(store.ListClients().Single().Id == a.ClientId &&
+                  store.GetPolicy(a.ClientId, a.ClientToken).Revision == policy.Revision &&
+                  store.ListLogs(a.ClientId, 10).Single().Id == "evt1", "Peer lost state on restart");
+            Console.WriteLine("T004 T050 T065: revocation persisted and peer unaffected");
+        }
+        finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+    }
+}
