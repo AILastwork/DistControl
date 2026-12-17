@@ -14,17 +14,21 @@ namespace DistControl.Server
     {
         private readonly object sync = new object();
         private readonly string dataPath;
+        private readonly StateRepository repository;
         private readonly string packagesDirectory;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
         private ServerData data;
 
         public ServerStore(string dataDirectory)
         {
+            StateRepository.RequireLocal(dataDirectory);
             Directory.CreateDirectory(dataDirectory);
             packagesDirectory = Path.Combine(dataDirectory, "packages");
             Directory.CreateDirectory(packagesDirectory);
             dataPath = Path.Combine(dataDirectory, "server-data.json");
-            data = LoadOrCreate();
+            repository = new StateRepository(dataDirectory);
+            data = repository.Open(dataPath);
+            WriteBootstrapInformation();
         }
 
         public EnrollResponse Enroll(EnrollRequest request, string remoteAddress)
@@ -574,46 +578,12 @@ namespace DistControl.Server
             }
         }
 
-        private ServerData LoadOrCreate()
-        {
-            if (File.Exists(dataPath))
-            {
-                string text = File.ReadAllText(dataPath, Encoding.UTF8);
-                ServerData loaded = json.Deserialize<ServerData>(text);
-                if (loaded == null) throw new InvalidDataException("Не удалось прочитать серверное хранилище.");
-                Normalize(loaded);
-                loaded.SchemaVersion = 4;
-                AtomicWrite(dataPath, Encoding.UTF8.GetBytes(json.Serialize(loaded)));
-                WriteBootstrapInformation();
-                return loaded;
-            }
-
-            ServerData created = new ServerData();
-            data = created;
-            SaveLocked();
-            WriteBootstrapInformation();
-            return created;
-        }
-
         private void WriteBootstrapInformation()
         {
             string bootstrap = "Регистрация клиентов: по подтверждению администратора домена" + Environment.NewLine +
                 "Административный доступ: встроенная Windows-аутентификация, группа Domain Admins" + Environment.NewLine +
                 "Создано: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + Environment.NewLine;
             File.WriteAllText(Path.Combine(Path.GetDirectoryName(dataPath), "bootstrap.txt"), bootstrap, Encoding.UTF8);
-        }
-
-        private void Normalize(ServerData value)
-        {
-            value.SchemaVersion = 4;
-            if (value.Clients == null) value.Clients = new List<ClientRecord>();
-            if (value.PendingEnrollments == null) value.PendingEnrollments = new List<PendingEnrollmentRecord>();
-            if (value.Logs == null) value.Logs = new List<CentralLogRecord>();
-            value.Logs.RemoveAll(delegate(CentralLogRecord item) { return !IsAuditLogFile(item.FileName); });
-            if (value.Updates == null) value.Updates = new List<UpdateRecord>();
-            if (value.Audit == null) value.Audit = new List<AuditRecord>();
-            if (value.Commands == null) value.Commands = new List<ClientCommandRecord>();
-            if (value.Hubs == null) value.Hubs = new HubConfiguration();
         }
 
         private ClientRecord FindClientLocked(string id)
@@ -669,8 +639,8 @@ namespace DistControl.Server
 
         private void SaveLocked()
         {
-            string text = json.Serialize(data);
-            AtomicWrite(dataPath, Encoding.UTF8.GetBytes(text));
+            try { repository.Save(data); }
+            catch { data = repository.Restore(); throw; }
         }
 
         private static void AtomicWrite(string path, byte[] bytes)

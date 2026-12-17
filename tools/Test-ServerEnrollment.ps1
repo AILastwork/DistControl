@@ -40,7 +40,10 @@ try {
     } | ConvertTo-Json -Depth 6 -Compress
     [IO.File]::WriteAllText((Join-Path $testDirectory "server-data.json"), $legacyData, (New-Object Text.UTF8Encoding($false)))
     $store = [Activator]::CreateInstance($storeType, @([string]$testDirectory))
-    $migratedData = [IO.File]::ReadAllText((Join-Path $testDirectory "server-data.json"))
+    if ([IO.File]::ReadAllText((Join-Path $testDirectory "server-data.json")) -cne $legacyData) {
+        throw "Legacy source was modified."
+    }
+    $migratedData = $storeType.GetField('data', [Reflection.BindingFlags]'Instance,NonPublic').GetValue($store) | ConvertTo-Json -Depth 12
     if ($migratedData -match 'EnrollmentCode|AdminKeyHash|123456|legacy') {
         throw "Legacy enrollment and administrator secrets were not removed during migration."
     }

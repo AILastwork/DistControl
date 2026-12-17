@@ -30,6 +30,7 @@ try {
     foreach ($pass in 1,2) {
         $store = [DistControl.Server.ServerStore]::new($root)
         $result = $store.GetPolicy('pc','test')
+        if ($store.GetUpdate('pc','test').Sha256 -cne 'abc') { throw 'T001: update reference lost' }
         if ($store.ListClients().Count -ne 1 -or $result.Revision -cne 'rev' -or $result.PolicyJson -cne $policy -or
             $store.ListPendingEnrollments().Count -ne 1 -or $store.ListPendingEnrollments()[0].Id -cne 'pending' -or
             $store.ListLogs('pc',10).Count -ne 1 -or $store.ListLogs('pc',10)[0].Id -cne 'event' -or

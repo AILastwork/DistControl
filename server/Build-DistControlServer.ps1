@@ -22,6 +22,8 @@ $output = Join-Path $OutputDirectory "DistControl.Server.exe"
     /reference:System.ServiceProcess.dll `
     /reference:System.Web.Extensions.dll `
     (Join-Path $source "Models.cs") `
+    (Join-Path $source "LocalDatabase.cs") `
+    (Join-Path $source "StateRepository.cs") `
     (Join-Path $source "ServerStore.cs") `
     (Join-Path $source "ServerHost.cs") `
     (Join-Path $source "Program.cs")
