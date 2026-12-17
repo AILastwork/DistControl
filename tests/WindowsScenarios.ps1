@@ -2,9 +2,9 @@
 $ErrorActionPreference = 'Stop'
 $bin = (Resolve-Path "$PSScriptRoot\..\build\central").Path
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-foreach ($source in @("$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
+foreach ($source in @("$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
     $exe = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($source) + '.exe')
-    & $compiler /nologo /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" $source
+    & $compiler /nologo /reference:System.Web.Extensions.dll /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" $source
     if ($LASTEXITCODE) { throw "Compilation failed for $source" }
     & $exe
     if ($LASTEXITCODE) { throw "Regression in $source" }
@@ -13,7 +13,7 @@ foreach ($source in @("$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tool
 
 # Only exercise file copying on dummy data in a new temporary directory.
 $assembly = [Reflection.Assembly]::LoadFrom("$bin\DistControl.Updater.exe")
-$apply = $assembly.GetType('DistControl.Updater.Program',$true).GetMethod('Apply','Static,NonPublic')
+$apply = $assembly.GetType('DistControl.Updater.Program',$true).GetMethod('Apply',[Reflection.BindingFlags]'Static,NonPublic')
 $root = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 try {
     $installed = [IO.Directory]::CreateDirectory("$root\installed").FullName

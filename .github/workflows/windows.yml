@@ -67,7 +67,7 @@ jobs:
           }
       - name: Check agent and console regressions
         run: |
-          foreach ($test in 'AgentSafety','AgentHubConfiguration','CentralLogPresentation','CentralPolicySafety','HubEndpointRepair') {
+          foreach ($test in 'AgentSafety','AgentHubConfiguration','CentralLogPresentation','CentralPolicySafety','HubEndpointRepair','MultiUserInstaller') {
             try { & ".\tools\Test-$test.ps1" }
             catch {
               Write-Host "::error::$test $($_.Exception.GetBaseException().Message)"
