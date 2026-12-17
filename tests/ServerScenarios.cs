@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 using DistControl.Server;
 
@@ -31,6 +33,46 @@ internal static class ServerScenarios
         var result = store.Enroll(request, "192.0.2.1");
         Check(result.Approved && result.ClientToken.Length > 0, "No registration");
         return result;
+    }
+
+    private static void AnonymousAccess(string root, string client)
+    {
+        var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        string prefix = "http://127.0.0.1:" + ((IPEndPoint)socket.LocalEndpoint).Port + "/";
+        socket.Stop();
+        string prior = new ServerStore(root).GetPolicyForAdmin(client).Revision;
+        using (var host = new ServerHost(prefix, root))
+        {
+            host.Start();
+            foreach (string route in new [] { "logs", "clients/" + client + "/policy" })
+            {
+                var request = (HttpWebRequest)WebRequest.Create(prefix + "api/v1/admin/" + route);
+                request.Timeout = 5000;
+                request.Proxy = null;
+                if (route != "logs")
+                {
+                    request.Method = "PUT";
+                    var payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(
+                        new PolicyUpdateRequest { PolicyJson = "{\"vpnProfiles\":[],\"userAssignments\":[]}" });
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(payload);
+                    request.ContentLength = bytes.Length;
+                    using (var output = request.GetRequestStream()) output.Write(bytes, 0, bytes.Length);
+                }
+                try
+                {
+                    using (request.GetResponse()) throw new Exception("T003: anonymous request allowed");
+                }
+                catch (WebException error)
+                {
+                    using (var response = error.Response as HttpWebResponse)
+                        if (response == null || (response.StatusCode != HttpStatusCode.Unauthorized &&
+                            response.StatusCode != HttpStatusCode.Forbidden)) throw;
+                }
+            }
+        }
+        Check(new ServerStore(root).GetPolicyForAdmin(client).Revision == prior, "T003: policy changed");
+        Console.WriteLine("T003: anonymous admin read and write denied");
     }
 
     private static void Policies(ServerStore store, EnrollResponse a, EnrollResponse b)
@@ -130,6 +172,7 @@ internal static class ServerScenarios
             var b = Register(store, "PC1", "beta");
             Check(a.ClientId != b.ClientId, "Two profiles shared an identity");
             Policies(store, a, b);
+            AnonymousAccess(root, a.ClientId);
             Hubs(store);
             Logs(store, a, b);
             Commands(store, a, b);

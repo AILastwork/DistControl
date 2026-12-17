@@ -33,6 +33,19 @@ jobs:
             Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
             throw
           }
+      - name: Validate acceptance runner and observe T004 and T033
+        run: |
+          python tests/test_acceptance.py
+          if ($LASTEXITCODE) { throw 'Test runner self-check failed' }
+          .\tests\Observe.ps1 -Build $env:GITHUB_SHA
+          python tests/acceptance.py --only T004 T033 --build $env:GITHUB_SHA --observations build/observations.jsonl --report build/observed.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scenario-results
+          if-no-files-found: error
+          path: |
+            build/observations.jsonl
+            build/observed.json
       - name: Test SQLite migration and restart
         run: |
           try { .\tools\Test-ServerMigration.ps1 }
@@ -93,6 +106,13 @@ jobs:
             Get-FileHash -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
             Set-Content dist/SHA256SUMS.txt -Encoding ASCII
+      - name: Check packaged binaries and their versions
+        run: |
+          try { .\tests\PackageChecks.ps1 }
+          catch {
+            Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
+            throw
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: DistControl-x64
