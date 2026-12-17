@@ -36,10 +36,13 @@ try {
     $hash = (Get-FileHash $backup).Hash
     [IO.File]::WriteAllText($source, '{"Clients":[')
     $badHash = (Get-FileHash $source).Hash
-    $bad = Start-Process -FilePath $current -ArgumentList "--console --url http://127.0.0.1:18765/ --data `"$new`"" -PassThru -NoNewWindow
+    $bad = [Diagnostics.Process]::Start($current, "--console --url http://127.0.0.1:18765/ --data `"$new`"")
     if (!$bad.WaitForExit(15000)) { $bad.Kill(); throw 'Invalid migration did not stop' }
-    if ($bad.ExitCode -ne 1 -or (Test-Path "$new\DistControl.db") -or
-        !(Test-Path "$new\server-error.log") -or (Get-FileHash $source).Hash -ne $badHash) { throw 'Unsafe migration failure' }
+    if ($bad.ExitCode -ne 1) { throw "Expected exit 1, got $($bad.ExitCode)" }
+    $bad.Dispose()
+    if (Test-Path "$new\DistControl.db") { throw 'Damaged input published a database' }
+    if (!(Test-Path "$new\server-error.log")) { throw 'Missing error log' }
+    if ((Get-FileHash $source).Hash -ne $badHash) { throw 'Source modified on error' }
     Copy-Item $backup $source -Force
     Start-TestServer $Baseline $new
     Copy-Item $backup $source -Force

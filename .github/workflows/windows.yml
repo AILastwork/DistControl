@@ -58,12 +58,23 @@ jobs:
             Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
             throw
           }
+      - name: Check agent and console regressions
+        run: |
+          foreach ($test in 'AgentSafety','AgentHubConfiguration','CentralLogPresentation','CentralPolicySafety','HubEndpointRepair') {
+            try { & ".\tools\Test-$test.ps1" }
+            catch {
+              Write-Host "::error::$test $($_.Exception.GetBaseException().Message)"
+              throw
+            }
+          }
       - name: Build Debug x64
         run: msbuild DiskControl.sln /m:2 /p:Platform=x64 /p:Configuration=Debug /p:PlatformToolset=v143
       - name: Run native tests
         run: .\build\x64\Debug\DistControl.Tests.exe
       - name: Build Release x64
         run: msbuild DiskControl.sln /m:2 /p:Platform=x64 /p:Configuration=Release /p:PlatformToolset=v143
+      - name: Verify offline usage sync
+        run: .\tools\Test-UsageSyncHelper.ps1
       - name: Package console and server
         run: |
           .\tools\Build-AdminConsolePackage.ps1 -SkipBuild
@@ -71,6 +82,10 @@ jobs:
           Get-Item build/x64/Release/DistControl.exe, dist/DistControl-Server-Setup.exe, dist/DistControl-Server.zip
           if (!(Test-Path dist/DistControl-AdminConsole-*.zip)) { throw 'Missing console archive' }
 
+          Get-ChildItem dist/DistControl-Server.zip, dist/DistControl-Server-Setup.exe, dist/DistControl-AdminConsole-*.zip |
+            Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content dist/SHA256SUMS.txt -Encoding ASCII
       - uses: actions/upload-artifact@v4
         with:
           name: DistControl-x64
@@ -80,6 +95,7 @@ jobs:
             build/x64/Release/DistControl.Admin.exe
             build/central/*.exe
             dist/DistControl-AdminConsole-*.zip
+            dist/SHA256SUMS.txt
             dist/DistControl-Server.zip
             dist/DistControl-Server-Setup.exe
 
