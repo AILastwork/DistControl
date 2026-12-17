@@ -32,6 +32,10 @@ jobs:
         run: msbuild DiskControl.sln /m:2 /p:Platform=x64 /p:Configuration=Release /p:PlatformToolset=v143
       - name: Build central components
         run: .\tools\Build-CentralComponents.ps1
+      - name: Test SQLite migration and restart
+        run: .\tools\Test-ServerMigration.ps1
+      - name: Test server enrollment
+        run: .\tools\Test-ServerEnrollment.ps1
       - name: Package console and server
         run: |
           .\tools\Build-AdminConsolePackage.ps1 -SkipBuild
