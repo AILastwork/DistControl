@@ -3,7 +3,7 @@ param([string]$HourBuild)
 $ErrorActionPreference = 'Stop'
 $bin = (Resolve-Path "$PSScriptRoot\..\build\central").Path
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-foreach ($source in @("$PSScriptRoot\AgentTransport.cs", "$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
+foreach ($source in @("$PSScriptRoot\ConsoleGrid.cs", "$PSScriptRoot\AgentTransport.cs", "$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
     $exe = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($source) + '.exe')
     $inputs = @($source)
     $options = @()
@@ -14,7 +14,10 @@ foreach ($source in @("$PSScriptRoot\AgentTransport.cs", "$PSScriptRoot\StoreLoa
             $options += '--hour'
         }
     }
-    $compilerOutput = & $compiler /nologo /reference:System.Web.Extensions.dll "/reference:$bin\DistControl.Agent.exe" /platform:x64 /codepage:65001 "/reference:$bin\DistControl.Server.exe" "/out:$exe" @inputs
+    $references = @('/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
+        "/reference:$bin\DistControl.Agent.exe", "/reference:$bin\DistControl.Server.exe",
+        "/reference:$bin\DistControl.CentralAdmin.exe")
+    $compilerOutput = & $compiler /nologo @references /platform:x64 /codepage:65001 "/out:$exe" @inputs
     if ($LASTEXITCODE) { throw "Compilation failed for $source $compilerOutput" }
     $ErrorActionPreference = 'Continue'
     try { $log = & $exe @options 2>&1 }

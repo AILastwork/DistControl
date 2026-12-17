@@ -1,0 +1,68 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Reflection;
+using System.Windows.Forms;
+using DistControl.CentralAdmin;
+
+internal static class ConsoleGrid
+{
+    private const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
+    private static readonly Type Window = typeof(ClientSummary).Assembly.GetType("DistControl.CentralAdmin.MainForm", true);
+
+    private static object Invoke(Form form, string method)
+    {
+        return Window.GetMethod(method, Instance).Invoke(form, null);
+    }
+
+    private static void TestLayout(string path, bool reopen)
+    {
+        using (var form = (Form)Activator.CreateInstance(Window))
+        {
+            Window.GetField("settingsPath", Instance).SetValue(form, path);
+            if (reopen) Invoke(form, "LoadSettings");
+            var clients = (List<ClientSummary>)Window.GetField("clients", Instance).GetValue(form);
+            var grid = (DataGridView)Window.GetField("clientsGrid", Instance).GetValue(form);
+            grid.BindingContext = new BindingContext();
+            for (int i = 0; i < 200; i++)
+                clients.Add(new ClientSummary { Id = "id" + i, MachineName = "PC" + (i / 2),
+                    UserName = "profile" + i, Online = i % 2 == 0 });
+            Invoke(form, "BindClientsGrid");
+            if (grid.Rows.Count != 200 || grid.Columns["Id"].Visible)
+                throw new Exception("T041: client grid collapsed distinct profiles or exposed internal ID");
+            if (!reopen)
+            {
+                grid.Columns[1].Width = 213;
+                grid.Columns[2].DisplayIndex = 0;
+            }
+            grid.CurrentCell = grid.Rows[91].Cells[1];
+            for (int i = 0; i < 3; ++i)
+            {
+                clients.Reverse();
+                Invoke(form, "BindClientsGrid");
+                if (grid.CurrentRow == null || Convert.ToString(grid.CurrentRow.Cells["Id"].Value) != "id91")
+                    throw new Exception("T041: profile selection lost on refresh");
+                if (((ClientSummary)Invoke(form, "SelectedClient")).UserName != "profile91")
+                    throw new Exception("T041: editor target changed on refresh");
+                if (grid.Columns[1].Width != 213 || grid.Columns[2].DisplayIndex != 0 || form.UseWaitCursor)
+                    throw new Exception("T049: column layout or idle cursor changed");
+            }
+            if (!reopen) Invoke(form, "SaveSettings");
+        }
+    }
+
+    [STAThread]
+    public static void Main()
+    {
+        string root = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            string settings = Path.Combine(root, "settings.json");
+            TestLayout(settings, false);
+            if (!File.Exists(settings)) throw new Exception("T049: settings not persisted");
+            TestLayout(settings, true);
+            Console.WriteLine("T041 T049: 200 profiles, three reorderings, settings reload");
+        }
+        finally { Directory.Delete(root, true); }
+    }
+}
