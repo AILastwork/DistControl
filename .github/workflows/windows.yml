@@ -1,0 +1,77 @@
+name: DistControl Windows x64
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+
+      - name: Test PowerShell parser and installer logic
+        run: |
+          .\Analyze-DiskControl.Tests.ps1
+          .\tools\Test-InstallerChecks.ps1
+
+      # VS 2022 provides v143. Keep the local v145 project defaults intact.
+      - name: Build Debug x64
+        run: msbuild DiskControl.sln /m:2 /p:Platform=x64 /p:Configuration=Debug /p:PlatformToolset=v143
+      - name: Run native tests
+        run: .\build\x64\Debug\DistControl.Tests.exe
+      - name: Build Release x64
+        run: msbuild DiskControl.sln /m:2 /p:Platform=x64 /p:Configuration=Release /p:PlatformToolset=v143
+      - name: Build central components
+        run: .\tools\Build-CentralComponents.ps1
+      - name: Package console and server
+        run: |
+          .\tools\Build-AdminConsolePackage.ps1 -SkipBuild
+          .\server\Build-ServerPackage.ps1 -SkipBuild
+          Get-Item build/x64/Release/DistControl.exe, dist/DistControl-Server-Setup.exe, dist/DistControl-Server.zip
+          if (!(Test-Path dist/DistControl-AdminConsole-*.zip)) { throw 'Missing console archive' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DistControl-x64
+          if-no-files-found: error
+          path: |
+            build/x64/Release/DistControl.exe
+            build/x64/Release/DistControl.Admin.exe
+            build/central/*.exe
+            dist/DistControl-AdminConsole-*.zip
+            dist/DistControl-Server.zip
+            dist/DistControl-Server-Setup.exe
+
+      - name: Check client redistribution inputs
+        id: client
+        run: |
+          $files = @('dkcl64.exe', 'dkcl.ini')
+          $files += 'inf','sys','cat' | ForEach-Object { "driver-export/virtualhere-vhusb3hc/vhusb3hc.$_" }
+          $missing = $files | Where-Object { !(Test-Path -LiteralPath $_ -PathType Leaf) }
+          if ($missing) {
+            Write-Host "::warning::Client installer skipped. Missing $($missing -join ', ')"
+          } else {
+            'ready=true' >> $env:GITHUB_OUTPUT
+          }
+      - name: Package client
+        if: steps.client.outputs.ready == 'true'
+        run: |
+          .\installer\Build-InstallerPackage.ps1 -SkipBuild
+          Get-Item dist/DistControl-Setup.exe, dist/DistControl-Installer.zip
+      - uses: actions/upload-artifact@v4
+        if: steps.client.outputs.ready == 'true'
+        with:
+          name: DistControl-client-setup
+          if-no-files-found: error
+          path: |
+            dist/DistControl-Setup.exe
+            dist/DistControl-Installer.zip
