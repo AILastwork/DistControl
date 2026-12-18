@@ -379,6 +379,22 @@ internal static class ServerScenarios
         var active = reopened.ListOpenSessions().Single();
         Check(active.TimerLimitMinutes == 7 && active.TimerDeadlineUtc.StartsWith("2026-01-01T00:07:15."),
             "SQLite did not retain the deadline based on the original limit and extension.");
+        var fresh = Session(sid, Guid.NewGuid().ToString("D"), 1, "start", 0);
+        fresh.EventUtc = DateTimeOffset.UtcNow.ToString("o");
+        reopened.AppendSessionEvent(agent.ClientId, agent.ClientToken, fresh);
+        var change = new ClientCommandResponse { SessionId = fresh.SessionId, Type = "SET_TIMER", Minutes = 2, IntervalSequence = 1 };
+        var queued = reopened.QueueTimer(agent.ClientId, change, Admin);
+        var delivered = reopened.GetPendingCommand(agent.ClientId, agent.ClientToken);
+        Check(delivered.Id == queued.Id && delivered.SessionId == fresh.SessionId, "Wrong session delivery");
+        var applied = Session(sid, fresh.SessionId, 2, "extend", 1);
+        applied.EventUtc = DateTimeOffset.UtcNow.ToString("o");
+        applied.CommandId = queued.Id;
+        applied.PeriodMs = 120000;
+        reopened.AppendSessionEvent(agent.ClientId, agent.ClientToken, applied);
+        Check(!reopened.GetPendingCommand(agent.ClientId, agent.ClientToken).Available, "Applied command redelivered");
+        Check(reopened.ListOpenSessionsAt(DateTimeOffset.Parse(applied.EventUtc)).Single().TimerRemainingSeconds == 120,
+            "Wrong adjusted period");
+        Reject<InvalidOperationException>(() => reopened.QueueTimer(agent.ClientId, change, Admin));
         Console.WriteLine("SQLite timer policy, agent delivery, replay and deadline passed.");
     }
 

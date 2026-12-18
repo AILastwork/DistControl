@@ -359,6 +359,7 @@ JsonValue recordJson(const UsageStateRecord& record) {
         value.objectValue[L"timerBootId"] = jsonString(record.clock.bootId);
         value.objectValue[L"timerStartTickMs"] = jsonString(std::to_wstring(record.clock.startTickMs));
     }
+    if (record.periodMs) value.objectValue[L"periodMs"] = usageNumber(record.periodMs);
     value.objectValue[L"timerLimitMinutes"] = usageNumber(record.timerLimitMinutes);
     if (!record.serverSessionId.empty()) {
         value.objectValue[L"serverSessionId"] = jsonString(record.serverSessionId);
@@ -384,6 +385,7 @@ UsageStateRecord recordFromJson(const JsonValue& value) {
     record.operationId = jsonField(value, L"operationId");
     record.connectionId = jsonField(value, L"connectionId");
     record.hubIp = jsonField(value, L"hubIp");
+    record.periodMs = usageNumberField(value, L"periodMs", 1, 28800000, 0);
     record.timerLimitMinutes = usageNumberField(value, L"timerLimitMinutes", 1, 480, 20);
     record.serverSessionId = jsonField(value, L"serverSessionId");
     record.serverSequence = usageNumberField(value, L"serverSequence", 1, 0x7fffffff, 0);
@@ -1027,6 +1029,58 @@ UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std:
     queueUsageChange(state, record, false);
     writeLocalUsageState(localPath_, state);
     return record;
+}
+
+void UsageStateSync::applyTimerCommand(UsageStateRecord& observed, const OwnershipValidator& owns) const {
+    if (!observed.serverSequence || observed.serverSessionId.empty()) return;
+#ifdef DISKCONTROL_TESTING
+    const auto path = localPath_ + L".command";
+#else
+    const auto ack = timerAckPath(localPath_);
+    if (ack.empty()) return;
+    const auto path = ack.substr(0, ack.find_last_of(L"\\/") + 1) + L"timer-command.json";
+#endif
+    const auto text = readUtf8FileIfExists(path);
+    if (text.empty()) return;
+    const auto command = JsonParser(text).parse();
+    const auto id = jsonField(command, L"Id");
+    const auto action = jsonField(command, L"Type");
+    const auto minutes = usageNumberField(command, L"Minutes", 1, 480, 0);
+    if (id.size() != 32 || !minutes || (action != L"SET_TIMER" && action != L"ADD_TIMER") ||
+        !equalsIgnoreCase(observed.serverSessionId, jsonField(command, L"SessionId")) ||
+        observed.serverSequence != usageNumberField(command, L"IntervalSequence", 1, 0x7fffffff, 0)) return;
+    const auto expiry = std::stoull(jsonField(command, L"ExpiresFileTime"));
+    if (currentEventFileTime() > expiry || !owns(observed)) return;
+
+    UsageStateFileLock lock(localPath_);
+    LocalUsageState state = readLocalUsageState(localPath_, sharedPath_);
+    for (auto& record : state.active) {
+        if (record.serverSessionId != observed.serverSessionId || record.serverSequence != observed.serverSequence ||
+            record.endpoint != observed.endpoint || record.user != observed.user ||
+            record.connectionId != observed.connectionId || record.eventFileTime != observed.eventFileTime) continue;
+        const auto now = currentEventFileTime();
+        const auto tick = GetTickCount64();
+        unsigned long long elapsed = 0;
+        const auto duration = record.periodMs ? record.periodMs : record.timerLimitMinutes * 60000U;
+        if (now > expiry || !usageElapsedMs(record.updatedAt, record.eventFileTime, record.clock,
+            usageBootId(), tick, now, elapsed) || elapsed >= duration) return;
+        auto adjusted = minutes * 60000ULL;
+        if (action == L"ADD_TIMER") adjusted += duration - elapsed;
+        if (adjusted > 28800000ULL) return;
+        record.periodMs = static_cast<unsigned int>(adjusted);
+        record.clock = { usageBootId(), tick };
+        record.updatedAt = timestampIso();
+        record.eventFileTime = now;
+        queueServerEvent(state, record, L"extend");
+        if (record.serverSequence == observed.serverSequence) return;
+        auto& event = state.serverEvents.back();
+        event.objectValue[L"CommandId"] = jsonString(id);
+        event.objectValue[L"PeriodMs"] = usageNumber(record.periodMs);
+        queueUsageChange(state, record, false);
+        writeLocalUsageState(localPath_, state);
+        observed = record;
+        return;
+    }
 }
 
 void UsageStateSync::markReleased(const ParsedDevice& device, const std::wstring& userName,

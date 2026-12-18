@@ -1886,6 +1886,18 @@ std::vector<DeviceViewModel> DeviceAccessService::listDevices(
                           equalsIgnoreCase(usageRecord.user, PolicyManager::currentUserName())
                         : DeviceParser::isLocalUsage(owner, usageRecord.computer);
                     if (confirmed) {
+                        if (!includeDenied && policyUser.empty() && equalsIgnoreCase(usageRecord.computer, computer) &&
+                            equalsIgnoreCase(usageRecord.user, PolicyManager::currentUserName())) {
+                            try {
+                                UsageStateSync(policy.usageStatePath()).applyTimerCommand(usageRecord,
+                                    [&](const UsageStateRecord& record) {
+                                        const auto live = loadCurrentDevice(ipc, toViewModel(device, true), 3000);
+                                        const auto usage = DeviceParser::parseUsage(live.inUseBy, record.user);
+                                        return live.product == record.product && usage.isUsedByCurrentUser &&
+                                            DeviceParser::isLocalUsage(usage, computer);
+                                    });
+                            } catch (const std::exception& error) { logUsageStateWarning(error.what()); }
+                        }
                         usageStartedAt = usageRecord.updatedAt;
                         usageStartedFileTime = usageRecord.eventFileTime;
                     } else {
@@ -1909,6 +1921,7 @@ std::vector<DeviceViewModel> DeviceAccessService::listDevices(
                     policyUser.empty() ? PolicyManager::currentUserName() : policyUser);
                 view.usageStartedFileTime = usageStartedFileTime;
                 view.usageConnectionId = usageRecord.connectionId;
+                view.periodMs = usageRecord.periodMs;
                 view.timerLimitMinutes = usageRecord.timerLimitMinutes;
                 if (equalsIgnoreCase(usageRecord.computer, UsageStateStore::currentComputerName())) {
                     view.usageClock = usageRecord.clock;

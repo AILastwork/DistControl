@@ -287,6 +287,11 @@ namespace DistControl.Server
                 WriteJson(response, 200, new { accepted = true });
                 return;
             }
+            if (parts.Length == 6 && parts[3] == "clients" && parts[5] == "timer" && method == "POST")
+            {
+                WriteJson(response, 200, store.QueueTimer(parts[4], ReadJson<ClientCommandResponse>(request), request.AuthenticatedUser));
+                return;
+            }
             if (parts.Length == 6 && parts[3] == "clients" && parts[5] == "disconnect" && method == "POST")
             {
                 WriteJson(response, 200, store.QueueForceDisconnect(parts[4], request.AuthenticatedUser));

@@ -437,6 +437,19 @@ namespace DistControl.Server
                 if (session.Any(e => e.ClientId != entry.ClientId || e.ProfileSid != entry.ProfileSid ||
                     e.HubId != entry.HubId || e.UsbPort != entry.UsbPort || e.Sequence == entry.Sequence))
                     throw new InvalidOperationException("Событие конфликтует с ранее сохранённым сеансом.");
+                if (!String.IsNullOrEmpty(entry.CommandId))
+                {
+                    var command = data.Commands.FirstOrDefault(c => c.Id == entry.CommandId && c.ClientId == client.Id &&
+                        c.SessionId == entry.SessionId && c.IntervalSequence + 1 == entry.Sequence);
+                    if (command == null || entry.Operation != "extend" || entry.PeriodMs <= 0 || entry.PeriodMs > 28800000 ||
+                        (command.Type == "SET_TIMER" && entry.PeriodMs != command.Minutes * 60000))
+                        throw new InvalidDataException("Событие не соответствует команде таймера.");
+                    command.Status = "Выполнено";
+                    command.CompletedUtc = UtcNow();
+                    command.Result = "Изменение подтверждено клиентом";
+                    AddAudit("CLIENT", "TIMER_APPLIED", client.Id, command.Id);
+                }
+                else if (entry.PeriodMs != 0) throw new InvalidDataException("Отсутствует команда таймера.");
                 data.SessionEvents.Add(json.Deserialize<SessionEvent>(json.Serialize(entry)));
                 SaveLocked();
                 return true;
@@ -474,11 +487,13 @@ namespace DistControl.Server
                 {
                     var view = json.Deserialize<OpenSession>(json.Serialize(start));
                     SessionEvent extend;
-                    string periodStart = extensions.TryGetValue(start.SessionId, out extend) ? extend.EventUtc : start.EventUtc;
-                    var deadline = DateTimeOffset.Parse(periodStart, System.Globalization.CultureInfo.InvariantCulture)
-                        .AddMinutes(start.TimerLimitMinutes);
+                    var period = extensions.TryGetValue(start.SessionId, out extend) ? extend : start;
+                    view.IntervalSequence = period.Sequence;
+                    int duration = period.PeriodMs > 0 ? period.PeriodMs : start.TimerLimitMinutes * 60000;
+                    var deadline = DateTimeOffset.Parse(period.EventUtc, System.Globalization.CultureInfo.InvariantCulture)
+                        .AddMilliseconds(duration);
                     view.TimerDeadlineUtc = deadline.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
-                    view.TimerRemainingSeconds = (int)Math.Max(0, Math.Min(start.TimerLimitMinutes * 60,
+                    view.TimerRemainingSeconds = (int)Math.Max(0, Math.Min(Math.Ceiling(duration / 1000.0),
                         Math.Ceiling((deadline - now).TotalSeconds)));
                     return view;
                 }).ToList();
@@ -645,12 +660,46 @@ namespace DistControl.Server
             }
         }
 
+        private void ExpireTimers(string clientId)
+        {
+            foreach (var item in data.Commands.Where(c => c.ClientId == clientId && !String.IsNullOrEmpty(c.SessionId) &&
+                (c.Status == "Ожидает выполнения" || c.Status == "Выполняется")))
+            {
+                if (DateTime.UtcNow.ToFileTimeUtc() <= Int64.Parse(item.ExpiresFileTime)) continue;
+                item.Status = "Нет подтверждения";
+                item.CompletedUtc = UtcNow();
+                SaveLocked();
+            }
+        }
+
+        public ClientCommandRecord QueueTimer(string clientId, ClientCommandResponse change, string actor)
+        {
+            lock (sync)
+            {
+                if (change == null || (change.Type != "SET_TIMER" && change.Type != "ADD_TIMER") ||
+                    change.Minutes < 1 || change.Minutes > 480) throw new InvalidDataException("Проверьте действие и минуты.");
+                var session = ListOpenSessions().SingleOrDefault(s => s.ClientId == clientId &&
+                    s.SessionId == change.SessionId && s.IntervalSequence == change.IntervalSequence);
+                if (session == null || session.TimerRemainingSeconds <= 0)
+                    throw new InvalidOperationException("Сеанс или интервал изменился. Обновите список.");
+                if (change.Type == "ADD_TIMER" && session.TimerRemainingSeconds + change.Minutes * 60 > 28800)
+                    throw new InvalidDataException("Итоговый остаток превышает 480 минут.");
+                return Enqueue(clientId, actor, change);
+            }
+        }
+
         public ClientCommandRecord QueueForceDisconnect(string clientId, string actor)
+        {
+            return Enqueue(clientId, actor, null);
+        }
+
+        private ClientCommandRecord Enqueue(string clientId, string actor, ClientCommandResponse timer)
         {
             lock (sync)
             {
                 ClientRecord client = FindClientLocked(clientId);
                 if (client == null) throw new KeyNotFoundException("Компьютер не найден.");
+                ExpireTimers(clientId);
                 ClientCommandRecord active = data.Commands.LastOrDefault(delegate(ClientCommandRecord item)
                 {
                     return String.Equals(item.ClientId, clientId, StringComparison.OrdinalIgnoreCase) &&
@@ -662,14 +711,18 @@ namespace DistControl.Server
                 {
                     Id = Guid.NewGuid().ToString("N"),
                     ClientId = clientId,
-                    Type = "FORCE_DISCONNECT",
+                    Type = timer == null ? "FORCE_DISCONNECT" : timer.Type,
+                    SessionId = timer == null ? "" : timer.SessionId,
+                    IntervalSequence = timer == null ? 0 : timer.IntervalSequence,
+                    Minutes = timer == null ? 0 : timer.Minutes,
+                    ExpiresFileTime = timer == null ? "" : DateTime.UtcNow.AddSeconds(60).ToFileTimeUtc().ToString(),
                     Status = "Ожидает выполнения",
                     RequestedUtc = UtcNow(),
                     RequestedBy = actor ?? ""
                 };
                 data.Commands.Add(command);
                 if (data.Commands.Count > 20000) data.Commands.RemoveRange(0, data.Commands.Count - 20000);
-                AddAudit(actor, "FORCE_DISCONNECT_QUEUED", client.Id,
+                AddAudit(actor, command.Type + "_QUEUED", client.Id, command.Id + " " + command.SessionId + " " + command.Minutes + " " +
                     client.MachineName + " / " + client.UserName);
                 SaveLocked();
                 return command;
@@ -681,15 +734,21 @@ namespace DistControl.Server
             lock (sync)
             {
                 RequireClientLocked(clientId, token);
+                ExpireTimers(clientId);
                 ClientCommandRecord command = data.Commands.FirstOrDefault(delegate(ClientCommandRecord item)
                 {
                     return String.Equals(item.ClientId, clientId, StringComparison.OrdinalIgnoreCase) &&
                         (item.Status == "Ожидает выполнения" || item.Status == "Выполняется");
                 });
                 if (command == null) return new ClientCommandResponse();
-                command.Status = "Выполняется";
-                SaveLocked();
-                return new ClientCommandResponse { Available = true, Id = command.Id, Type = command.Type };
+                if (command.Status != "Выполняется")
+                {
+                    command.Status = "Выполняется";
+                    SaveLocked();
+                }
+                return new ClientCommandResponse { Available = true, Id = command.Id, Type = command.Type,
+                    SessionId = command.SessionId, IntervalSequence = command.IntervalSequence,
+                    Minutes = command.Minutes, ExpiresFileTime = command.ExpiresFileTime };
             }
         }
 
@@ -705,6 +764,8 @@ namespace DistControl.Server
                 });
                 if (command == null) throw new KeyNotFoundException("Команда для компьютера не найдена.");
                 if (command.Status == "Выполнено" || command.Status == "Ошибка") return;
+                if (!String.IsNullOrEmpty(command.SessionId) && request != null && request.Success)
+                    throw new InvalidDataException("Для подтверждения нужен факт изменения таймера.");
                 command.Status = request != null && request.Success ? "Выполнено" : "Ошибка";
                 command.Result = request == null ? "Клиент не передал результат команды." : (request.Message ?? "");
                 command.CompletedUtc = UtcNow();

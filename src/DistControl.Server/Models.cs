@@ -91,6 +91,8 @@ namespace DistControl.Server
         public string ReceivedUtc = "";
         public long Sequence;
         public int TimerLimitMinutes = 20;
+        public int PeriodMs;
+        public string CommandId = "";
         public string Vpn = "";
         public string PublicIp = "";
     }
@@ -98,6 +100,7 @@ namespace DistControl.Server
     public sealed class OpenSession : SessionEvent
     {
         public string TimerDeadlineUtc = "";
+        public long IntervalSequence;
         public int TimerRemainingSeconds;
     }
 
@@ -131,6 +134,11 @@ namespace DistControl.Server
 
     public sealed class ClientCommandRecord
     {
+        public string SessionId = "";
+        public long IntervalSequence;
+        public int Minutes;
+        public string ExpiresFileTime = "";
+
         public string Id = "";
         public string ClientId = "";
         public string Type = "";
@@ -143,6 +151,11 @@ namespace DistControl.Server
 
     public sealed class ClientCommandResponse
     {
+        public string SessionId = "";
+        public long IntervalSequence;
+        public int Minutes;
+        public string ExpiresFileTime = "";
+
         public bool Available = false;
         public string Id = "";
         public string Type = "";

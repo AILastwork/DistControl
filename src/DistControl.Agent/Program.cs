@@ -130,6 +130,11 @@ namespace DistControl.Agent
 
     public sealed class ClientCommandResponse
     {
+        public string SessionId = "";
+        public long IntervalSequence;
+        public int Minutes;
+        public string ExpiresFileTime = "";
+
         public bool Available = false;
         public string Id = "";
         public string Type = "";
@@ -400,6 +405,16 @@ namespace DistControl.Agent
             ClientCommandResultRequest result = new ClientCommandResultRequest();
             try
             {
+                if (command.Type == "SET_TIMER" || command.Type == "ADD_TIMER")
+                {
+                    if (command.Minutes < 1 || command.Minutes > 480 || command.IntervalSequence < 1 ||
+                        DateTime.UtcNow.ToFileTimeUtc() > Int64.Parse(command.ExpiresFileTime))
+                        throw new InvalidDataException("Недопустимая или просроченная команда таймера.");
+                    string path = Path.Combine(Path.GetDirectoryName(configPath), "timer-command.json");
+                    string text = json.Serialize(command);
+                    if (ReadText(path) != text) AtomicWrite(path, Encoding.UTF8.GetBytes(text));
+                    return; // Only the matching persisted client event acknowledges execution.
+                }
                 if (!String.Equals(command.Type, "FORCE_DISCONNECT", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Сервер прислал неизвестную команду: " + command.Type + ".");
                 result.Message = ForceDisconnectTokens();

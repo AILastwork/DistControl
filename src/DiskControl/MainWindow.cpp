@@ -85,6 +85,7 @@ constexpr UINT WM_NETWORK_STATE_COMPLETE = WM_APP + 6;
 constexpr UINT WM_TOKEN_ACTION_PROGRESS = WM_APP + 7;
 constexpr LPARAM kTreeGroupParam = -1;
 ULONGLONG timerLimitMs(const DeviceViewModel& device) {
+    if (device.periodMs) return device.periodMs;
     return static_cast<ULONGLONG>(device.timerLimitMinutes) * 60000ULL;
 }
 constexpr ULONGLONG kAutoReleaseRetryMs = 15ULL * 1000ULL;
@@ -4947,6 +4948,7 @@ void MainWindow::checkActiveDeviceTimeouts() {
                         current.usageStartedFileTime = renewed.eventFileTime;
                         current.usageConnectionId = renewed.connectionId;
                         current.usageClock = renewed.clock;
+                        current.periodMs = renewed.periodMs;
                         current.timerLimitMinutes = renewed.timerLimitMinutes;
                     }
                 }

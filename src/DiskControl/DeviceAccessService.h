@@ -38,6 +38,7 @@ struct DeviceViewModel {
     std::wstring usageConnectionId;
     UsageClockAnchor usageClock;
     unsigned int timerLimitMinutes = 20;
+    unsigned int periodMs = 0;
 };
 
 // Non-granted entries may reuse INFO when their LIST line is unchanged.

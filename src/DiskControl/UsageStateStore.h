@@ -26,6 +26,7 @@ struct UsageStateRecord {
     std::wstring hubIp;
     UsageClockAnchor clock;
     unsigned int timerLimitMinutes = 20;
+    unsigned int periodMs = 0;
     std::wstring serverSessionId;
     unsigned int serverSequence = 0;
 };

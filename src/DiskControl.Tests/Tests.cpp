@@ -1814,6 +1814,21 @@ void testSqliteTimerQueue() {
         started.connectionId, started.eventFileTime, 99);
     require(renewed.timerLimitMinutes == 7 && renewed.serverSessionId == started.serverSessionId &&
         renewed.serverSequence == 2, "Renewal must preserve the original limit and server session.");
+    auto observed = renewed;
+    {
+        std::ofstream command(std::filesystem::path(f.localPath + L".command"));
+        command << R"({"Id":"12345678901234567890123456789012","SessionId":")" << narrowAscii(renewed.serverSessionId)
+            << R"(","IntervalSequence":2,"Type":"SET_TIMER","Minutes":3,"ExpiresFileTime":"200000000000000000"})";
+    }
+    reopened.applyTimerCommand(observed, [](const auto&) { return false; });
+    require(observed.serverSequence == 2, "Unconfirmed owner received a timer command.");
+    reopened.applyTimerCommand(observed, [](const auto&) { return true; });
+    require(observed.periodMs == 180000 && observed.timerLimitMinutes == 7 && observed.serverSequence == 3,
+        "Command changed the original session limit.");
+    auto stale = renewed;
+    reopened.applyTimerCommand(stale, [](const auto&) { return true; });
+    require(reopened.snapshot().at(0).serverSequence == 3, "Repeated timer command.");
+    DeleteFileW((f.localPath + L".command").c_str());
     reopened.markReleased(f.device, f.user);
     std::ifstream file(std::filesystem::path(f.localPath), std::ios::binary);
     const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());

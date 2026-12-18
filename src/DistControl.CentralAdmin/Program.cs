@@ -40,7 +40,7 @@ namespace DistControl.CentralAdmin
     {
         public string ClientId = "", SessionId = "", Nickname = "", Model = "", HubId = "", EventUtc = "", Vpn = "";
         public string Operation = "", Reason = "", PublicIp = "";
-        public long Sequence = 0;
+        public long Sequence = 0, IntervalSequence = 0;
         public int UsbPort = 0, TimerLimitMinutes = 0;
         public int? TimerRemainingSeconds = null;
     }
@@ -411,6 +411,10 @@ namespace DistControl.CentralAdmin
             sessionsGrid.Columns["Remaining"].Width = 175;
             sessionsPage.Controls.Add(sessionsGrid);
             sessionsPage.Controls.Add(sessionStatus);
+            var actions = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden };
+            actions.Items.Add("Продлить на…", null, async delegate { await ChangePeriodAsync(true); });
+            actions.Items.Add("Задать остаток…", null, async delegate { await ChangePeriodAsync(false); });
+            sessionsPage.Controls.Add(actions);
             tabs.TabPages.Add(sessionsPage);
             tabs.TabPages.Add(BuildHistoryPage());
             var summary = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
@@ -754,6 +758,50 @@ namespace DistControl.CentralAdmin
             }
             catch (Exception error) { if (!IsDisposed) overviewInfo.Text = "Сводка устарела. " + error.GetBaseException().Message; }
             finally { loadingOverview = false; }
+        }
+
+        private async Task ChangePeriodAsync(bool extend)
+        {
+            var row = sessionsGrid.CurrentRow;
+            var item = row == null ? null : row.Tag as SessionSnapshot;
+            if (item == null || api == null || item.IntervalSequence <= 0 || !item.TimerRemainingSeconds.HasValue)
+            {
+                SetOperationResult("Выберите подтверждённую сессию.");
+                return;
+            }
+            var target = api;
+            string action = extend ? "Продлить на" : "Задать остаток";
+            var age = snapshotAge.Elapsed;
+            int remaining = item.TimerRemainingSeconds.Value - (int)age.TotalSeconds;
+            if (remaining <= 0) { SetOperationResult("Срок истёк. Обновите список."); return; }
+            var opened = Stopwatch.StartNew();
+            using (var dialog = new Form { Text = action + " · " + item.Nickname, Width = 455, Height = 180,
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
+            {
+                var minutes = new NumericUpDown { Left = 15, Top = 12, Minimum = 1, Maximum = 480, Value = 5 };
+                var preview = new Label { Left = 15, Top = 48, Width = 410, Height = 42 };
+                var ok = new Button { Left = 230, Top = 94, Width = 95, Text = "Подтвердить", DialogResult = DialogResult.OK };
+                var cancel = new Button { Left = 333, Top = 94, Text = "Отмена", DialogResult = DialogResult.Cancel };
+                Action render = delegate {
+                    int seconds = (int)minutes.Value * 60 + (extend ? remaining - (int)opened.Elapsed.TotalSeconds : 0);
+                    ok.Enabled = seconds <= 28800 && remaining > opened.Elapsed.TotalSeconds;
+                    preview.Text = item.HubId + " / " + item.UsbPort + " · " + action + " (мин)\r\n" +
+                        (ok.Enabled ? "Ориентировочно до " + DateTime.Now.AddSeconds(seconds).ToString("g") : "Проверьте срок и лимит 480 мин.");
+                };
+                minutes.ValueChanged += delegate { render(); };
+                render();
+                dialog.Controls.AddRange(new Control[] { minutes, preview, ok, cancel });
+                if (dialog.ShowDialog(this) != DialogResult.OK || target != api) return;
+                var change = new { item.SessionId, item.IntervalSequence, Minutes = (int)minutes.Value,
+                    Type = extend ? "ADD_TIMER" : "SET_TIMER" };
+                try
+                {
+                    await Task.Run(() => target.Json<object>("POST", "/api/v1/admin/clients/" +
+                        Uri.EscapeDataString(item.ClientId) + "/timer", change));
+                    SetOperationResult("Команда отправлена. Ожидается подтверждение клиента. Статус на вкладке «Компьютеры».");
+                }
+                catch (Exception error) { ShowError(error); }
+            }
         }
 
         private void RenderCountdown()
