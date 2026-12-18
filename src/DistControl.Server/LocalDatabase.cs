@@ -23,6 +23,27 @@ namespace DistControl.Server
         [DllImport(Library)] private static extern IntPtr sqlite3_column_text16(IntPtr statement, int index);
         [DllImport(Library)] private static extern int sqlite3_finalize(IntPtr statement);
 
+        [DllImport(Library, CharSet = CharSet.Ansi, ExactSpelling = true)]
+        private static extern IntPtr sqlite3_backup_init(IntPtr destination, string target, IntPtr source, string origin);
+        [DllImport(Library)] private static extern int sqlite3_backup_step(IntPtr backup, int pages);
+        [DllImport(Library)] private static extern int sqlite3_backup_finish(IntPtr backup);
+
+        public void Snapshot(string destination)
+        {
+            if (File.Exists(destination)) throw new IOException("Файл копии уже существует.");
+            using (var target = new LocalDatabase(destination))
+            {
+                IntPtr backup = sqlite3_backup_init(target.db, "main", db, "main");
+                if (backup == IntPtr.Zero) throw new IOException("SQLite backup initialization failed.");
+                int result;
+                try { result = sqlite3_backup_step(backup, -1); }
+                finally { Check(sqlite3_backup_finish(backup)); }
+                if (result != 101 || target.Scalar("PRAGMA integrity_check") != "ok" ||
+                    System.Linq.Enumerable.Any(target.Query("PRAGMA foreign_key_check")))
+                    throw new InvalidDataException("Не удалось проверить снимок SQLite.");
+            }
+        }
+
         public LocalDatabase(string path)
         {
             try

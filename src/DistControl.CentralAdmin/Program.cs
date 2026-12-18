@@ -411,6 +411,21 @@ namespace DistControl.CentralAdmin
             var timers = new Button { Left = 16, Top = 16, Width = 260, Height = 38, Text = "Таймеры · общий лимит…" };
             timers.Click += async delegate { await EditTimerAsync(true); };
             settings.Controls.Add(timers);
+            var backup = new Button { Left = 16, Top = 68, Width = 260, Height = 38, Text = "Создать резервную копию" };
+            backup.Click += async delegate
+            {
+                CentralApi source = api;
+                if (source == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+                backup.Enabled = false;
+                try
+                {
+                    var result = await Task.Run(() => source.Json<Dictionary<string,string>>("POST", "/api/v1/admin/backup", null));
+                    SetOperationResult("Копия на сервере: " + result["directory"]);
+                }
+                catch (Exception error) { ShowError(error); }
+                finally { backup.Enabled = true; }
+            };
+            settings.Controls.Add(backup);
             tabs.TabPages.Add(settings);
             tabs.Selected += async delegate
             {

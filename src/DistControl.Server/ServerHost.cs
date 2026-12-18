@@ -239,6 +239,11 @@ namespace DistControl.Server
                 WriteJson(response, 200, new { deleted = deleted });
                 return;
             }
+            if (parts.Length == 4 && parts[3] == "backup" && method == "POST")
+            {
+                WriteJson(response, 200, new { directory = store.CreateBackup(request.AuthenticatedUser) });
+                return;
+            }
             if (parts.Length == 4 && parts[3] == "timers")
             {
                 if (method == "GET") WriteJson(response, 200, store.GetTimers());

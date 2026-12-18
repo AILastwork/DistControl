@@ -264,6 +264,53 @@ namespace DistControl.Server
             }
         }
 
+        public string CreateBackup(string actor)
+        {
+            string directory = Path.GetDirectoryName(dataPath);
+            string backups = Path.Combine(directory, "backups");
+            Directory.CreateDirectory(backups);
+            string name = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N");
+            string temporary = Path.Combine(backups, name + ".partial");
+            string ready = Path.Combine(backups, name);
+            string packages = Path.Combine(temporary, "packages");
+            Directory.CreateDirectory(packages);
+            try
+            {
+                var manifest = new List<string>();
+                lock (sync)
+                {
+                    string database = Path.Combine(temporary, "DistControl.db");
+                    using (var source = new LocalDatabase(Path.Combine(directory, "DistControl.db")))
+                        source.Snapshot(database);
+                    manifest.Add(FileHash(database) + "  DistControl.db");
+                    foreach (var package in data.Updates)
+                    {
+                        if (Path.GetFileName(package.FileName) != package.FileName)
+                            throw new InvalidDataException("Недопустимое имя пакета.");
+                        string destination = Path.Combine(packages, package.FileName);
+                        File.Copy(Path.Combine(packagesDirectory, package.FileName), destination);
+                        string hash = FileHash(destination);
+                        if (!String.Equals(hash, package.Sha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("Проверка пакета не пройдена: " + package.FileName);
+                        manifest.Add(hash + "  packages/" + package.FileName);
+                    }
+                    File.WriteAllLines(Path.Combine(temporary, "SHA256SUMS.txt"), manifest, new UTF8Encoding(false));
+                    Directory.Move(temporary, ready);
+                    AddAudit(actor, "BACKUP_CREATED", "GLOBAL", name);
+                    SaveLocked();
+                }
+                return ready;
+            }
+            finally { if (Directory.Exists(temporary)) Directory.Delete(temporary, true); }
+        }
+
+        private static string FileHash(string file)
+        {
+            using (var sha = SHA256.Create())
+            using (var stream = File.OpenRead(file))
+                return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "");
+        }
+
         public TimerSettings GetTimers()
         {
             lock (sync) return new TimerSettings { Minutes = data.Timers.Minutes, Revision = data.Timers.Revision };

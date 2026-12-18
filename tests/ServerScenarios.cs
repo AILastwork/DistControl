@@ -369,6 +369,13 @@ internal static class ServerScenarios
                 "Unexpected timer countdown at second " + tick);
         Check(reopened.ListOpenSessionsAt(at.AddMilliseconds(419999)).Single().TimerRemainingSeconds == 1, "Rounded down early");
         Check(original.SequenceEqual(File.ReadAllBytes(database)), "Countdown rewrote SQLite");
+        byte[] package = new byte[] { 1, 2, 3 };
+        var published = reopened.PublishUpdate("1.2.3", package, "", Admin);
+        var snapshot = reopened.CreateBackup(Admin);
+        Check(File.ReadAllBytes(Path.Combine(snapshot, "packages", published.FileName)).SequenceEqual(package), "Missing backup package");
+        var restored = new ServerStore(snapshot);
+        Check(restored.GetTimers().Minutes == 33 && restored.GetPolicy(agent.ClientId, agent.ClientToken).Revision == policy.Revision &&
+            restored.ListOpenSessionsAt(at).Single().TimerRemainingSeconds == 420, "Restored timer or registration changed");
         var active = reopened.ListOpenSessions().Single();
         Check(active.TimerLimitMinutes == 7 && active.TimerDeadlineUtc.StartsWith("2026-01-01T00:07:15."),
             "SQLite did not retain the deadline based on the original limit and extension.");
