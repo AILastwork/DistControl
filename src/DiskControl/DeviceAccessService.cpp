@@ -560,7 +560,8 @@ DeviceViewModel confirmDeviceStateAfterCommand(
             if (expectOwned && ownedHere) {
                 return current;
             }
-            if (!expectOwned && !ownedHere) {
+            // SYSTEM without a known owner does not confirm the release.
+            if (!expectOwned && !ownedHere && (usage.isFree || !usage.userText.empty())) {
                 return current;
             }
             if (expectOwned && !usage.isFree) {
