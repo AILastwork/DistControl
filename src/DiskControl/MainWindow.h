@@ -170,7 +170,12 @@ private:
     std::vector<DeviceViewModel> baselineAllowedDevices_;
     std::vector<UserProfileEntry> profileUsers_;
     std::map<std::wstring, ULONGLONG> activeDeviceStartTicks_;
-    std::map<std::wstring, ULONGLONG> autoReleaseRequestTicks_;
+    struct AutoReleaseRequest {
+        ULONGLONG requestedAt;
+        std::wstring session;
+        ULONGLONG interval;
+    };
+    std::map<std::wstring, AutoReleaseRequest> autoReleaseRequestTicks_;
     std::map<std::wstring, ULONGLONG> tokenActionFailureTicks_;
     std::wstring pendingError_;
     std::wstring pendingPolicyRevision_;

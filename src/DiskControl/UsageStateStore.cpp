@@ -336,6 +336,10 @@ JsonValue recordJson(const UsageStateRecord& record) {
     if (record.eventFileTime != 0) {
         value.objectValue[L"eventFileTime"] = jsonString(std::to_wstring(record.eventFileTime));
     }
+    if (!record.clock.bootId.empty()) {
+        value.objectValue[L"timerBootId"] = jsonString(record.clock.bootId);
+        value.objectValue[L"timerStartTickMs"] = jsonString(std::to_wstring(record.clock.startTickMs));
+    }
     return value;
 }
 
@@ -363,6 +367,12 @@ UsageStateRecord recordFromJson(const JsonValue& value) {
         if (consumed != ticks.size()) {
             throw std::runtime_error("Usage state event time is invalid.");
         }
+    }
+    const auto bootId = jsonField(value, L"timerBootId");
+    const auto startTick = jsonField(value, L"timerStartTickMs");
+    if (!bootId.empty() && !startTick.empty() && startTick.find_first_not_of(L"0123456789") == std::wstring::npos) {
+        try { record.clock = {bootId, std::stoull(startTick)}; }
+        catch (const std::out_of_range&) { /* UTC remains available. */ }
     }
     if (record.endpoint.empty()) {
         throw std::runtime_error("Usage state endpoint is missing.");
@@ -453,6 +463,36 @@ bool usageElapsedMs(const std::wstring& startedAtLocal, unsigned long long start
     }
     elapsedMs = nowFileTime <= startTicks ? 0 : (nowFileTime - startTicks) / 10000ULL;
     return true;
+}
+
+const std::wstring& usageBootId() {
+    // SystemBootEnvironmentInformation starts with the Windows boot GUID.
+    // Resolve dynamically so a missing query leaves the UTC fallback usable.
+    static const std::wstring id = []() -> std::wstring {
+        using Query = LONG(NTAPI*)(ULONG, void*, ULONG, ULONG*);
+        auto query = reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),
+            "NtQuerySystemInformation"));
+        alignas(GUID) unsigned char data[64]{};
+        if (!query || query(90, data, sizeof data, nullptr) < 0) return {};
+        std::wstring result;
+        for (size_t i = 0; i < sizeof(GUID); ++i) {
+            const wchar_t hex[] = L"0123456789abcdef";
+            result += hex[data[i] >> 4];
+            result += hex[data[i] & 15];
+        }
+        return result.find_first_not_of(L'0') == std::wstring::npos ? std::wstring{} : result;
+    }();
+    return id;
+}
+
+bool usageElapsedMs(const std::wstring& startedAtLocal, unsigned long long startedFileTime,
+    const UsageClockAnchor& anchor, const std::wstring& bootId, unsigned long long nowTickMs,
+    unsigned long long nowFileTime, unsigned long long& elapsedMs) {
+    if (!bootId.empty() && anchor.bootId == bootId && nowTickMs >= anchor.startTickMs) {
+        elapsedMs = nowTickMs - anchor.startTickMs;
+        return true;
+    }
+    return usageElapsedMs(startedAtLocal, startedFileTime, nowFileTime, elapsedMs);
 }
 
 UsageStateStore::UsageStateStore(std::wstring path)
@@ -827,7 +867,8 @@ UsageStateSync::UsageStateSync(std::wstring sharedPath, std::wstring localPath)
 
 UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std::wstring& userName,
     const std::wstring& publicIp, const std::wstring& vpnProfileId,
-    const std::wstring& vpnProfileName, const std::wstring& operationId, bool resetTimer) const {
+    const std::wstring& vpnProfileName, const std::wstring& operationId, bool resetTimer,
+    const std::wstring& expectedSession, unsigned long long expectedStart) const {
     UsageStateFileLock lock(localPath_);
     LocalUsageState state = readLocalUsageState(localPath_, sharedPath_);
     UsageStateRecord record;
@@ -838,6 +879,7 @@ UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std:
     record.computer = UsageStateStore::currentComputerName();
     record.updatedAt = timestampIso();
     record.eventFileTime = currentEventFileTime();
+    record.clock = {usageBootId(), GetTickCount64()};
     record.operationId = operationId;
     record.connectionId = usageChangeId();
     record.hubIp = device.serverAddress;
@@ -850,6 +892,11 @@ UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std:
     auto existing = std::find_if(state.active.begin(), state.active.end(), [&record](const UsageStateRecord& item) {
         return equalsIgnoreCase(item.endpoint, record.endpoint);
     });
+    if (!expectedSession.empty() && (existing == state.active.end() ||
+        existing->connectionId != expectedSession || existing->eventFileTime != expectedStart ||
+        !equalsIgnoreCase(existing->user, userName))) {
+        throw std::runtime_error("Token session or timer interval changed.");
+    }
     if (resetTimer && existing != state.active.end()) {
         record.connectionId = existing->connectionId;
         record.publicIp = existing->publicIp;

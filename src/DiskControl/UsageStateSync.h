@@ -13,7 +13,8 @@ public:
     UsageStateRecord markUsed(const ParsedDevice& device, const std::wstring& userName,
         const std::wstring& publicIp = {}, const std::wstring& vpnProfileId = {},
         const std::wstring& vpnProfileName = {}, const std::wstring& operationId = {},
-        bool resetTimer = false) const;
+        bool resetTimer = false, const std::wstring& expectedSession = {},
+        unsigned long long expectedStart = 0) const;
     void markReleased(const ParsedDevice& device, const std::wstring& userName,
         const std::wstring& operationId = {}) const;
     std::vector<UsageStateRecord> snapshot() const;

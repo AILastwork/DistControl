@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PolicyManager.h"
+#include "UsageStateStore.h"
 
 #include <functional>
 #include <string>
@@ -34,6 +35,8 @@ struct DeviceViewModel {
     bool nicknameChanged = false;
     bool deviceMismatch = false;
     std::wstring previousNickname;
+    std::wstring usageConnectionId;
+    UsageClockAnchor usageClock;
 };
 
 // Non-granted entries may reuse INFO when their LIST line is unchanged.
@@ -70,7 +73,7 @@ public:
         const TokenActionProgressCallback& progress = {}) const;
 #endif
     std::wstring forceDisconnectLocalTokens(const std::wstring& userName) const;
-    void refreshUsageTimer(const DeviceViewModel& device) const;
+    UsageStateRecord refreshUsageTimer(const DeviceViewModel& device) const;
     void requestUsageStateSync() const;
     size_t pendingUsageSyncCount() const;
     std::wstring verifyVpnForDevice(const DeviceViewModel& device) const;

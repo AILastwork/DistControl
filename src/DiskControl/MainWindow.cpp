@@ -1673,8 +1673,7 @@ std::wstring formatDuration(ULONGLONG elapsedMs) {
     return stream.str();
 }
 
-// Usage time comes from the UTC event time of the timer record; records from
-// older versions only carry local "updatedAt" text (see usageElapsedMs).
+// Same-boot local timers use the saved monotonic counter. Other records use UTC.
 bool elapsedMsFromStartIfKnown(const DeviceViewModel& device, ULONGLONG& elapsedMs) {
     FILETIME nowFileTime{};
     GetSystemTimeAsFileTime(&nowFileTime);
@@ -1682,7 +1681,8 @@ bool elapsedMsFromStartIfKnown(const DeviceViewModel& device, ULONGLONG& elapsed
     now.LowPart = nowFileTime.dwLowDateTime;
     now.HighPart = nowFileTime.dwHighDateTime;
     unsigned long long elapsed = 0;
-    if (!usageElapsedMs(device.usageStartedAt, device.usageStartedFileTime, now.QuadPart, elapsed)) {
+    if (!usageElapsedMs(device.usageStartedAt, device.usageStartedFileTime, device.usageClock,
+        usageBootId(), GetTickCount64(), now.QuadPart, elapsed)) {
         return false;
     }
     elapsedMs = elapsed;
@@ -4885,6 +4885,8 @@ void MainWindow::checkActiveDeviceTimeouts() {
         }
 
         const std::wstring endpoint = device.endpoint;
+        const auto session = device.usageConnectionId;
+        const auto interval = device.usageStartedFileTime;
         const std::wstring text =
             L"Токен «" + displayDeviceName(device) + L"» используется больше 20 минут.\n\n"
             L"Продолжить работу с токеном?\n"
@@ -4908,6 +4910,11 @@ void MainWindow::checkActiveDeviceTimeouts() {
             return;
         }
 
+        if (currentDevice->usageConnectionId != session || currentDevice->usageStartedFileTime != interval) {
+            updateStatus(L"Сеанс или срок изменился. Ответ на прежний запрос пропущен.");
+            return;
+        }
+
         const DeviceUsageInfo currentUsage =
             DeviceParser::parseUsage(currentDevice->inUseBy, PolicyManager::currentUserName());
         if (!currentUsage.isUsedByCurrentUser) {
@@ -4918,30 +4925,33 @@ void MainWindow::checkActiveDeviceTimeouts() {
         }
 
         if (answer == IDYES) {
+            UsageStateRecord renewed;
             try {
-                service_.refreshUsageTimer(*currentDevice);
+                renewed = service_.refreshUsageTimer(*currentDevice);
             }
             catch (const std::exception& error) {
-                const std::wstring status = L"Не удалось продлить общий таймер. " +
-                    userFriendlyErrorMessage(error.what()) + L" Токен будет освобождён.";
+                const std::wstring status = L"Не удалось продлить таймер. " +
+                    userFriendlyErrorMessage(error.what());
                 logUiError(L"UI USAGE TIMER ERROR", error.what(), status);
                 updateStatus(status.c_str());
-                requestAutoRelease(*currentDevice);
+                scheduleDelayedRefresh();
                 return;
             }
             activeDeviceStartTicks_[endpoint] = GetTickCount64();
-            auto clearSharedStart = [&endpoint](std::vector<DeviceViewModel>& devices) {
+            auto updateStart = [&](std::vector<DeviceViewModel>& devices) {
                 for (DeviceViewModel& current : devices) {
                     if (current.endpoint == endpoint) {
-                        current.usageStartedAt.clear();
-                        current.usageStartedFileTime = 0;
+                        current.usageStartedAt = renewed.updatedAt;
+                        current.usageStartedFileTime = renewed.eventFileTime;
+                        current.usageConnectionId = renewed.connectionId;
+                        current.usageClock = renewed.clock;
                     }
                 }
             };
-            clearSharedStart(allDevices_);
-            clearSharedStart(devices_);
-            clearSharedStart(allowedDevices_);
-            clearSharedStart(availableDevices_);
+            updateStart(allDevices_);
+            updateStart(devices_);
+            updateStart(allowedDevices_);
+            updateStart(availableDevices_);
             updateStatus(L"Работа с токеном продлена ещё на 20 минут.");
             updateTreeTimerText();
             scheduleDelayedRefresh();
@@ -4960,7 +4970,7 @@ void MainWindow::retryPendingAutoReleases(ULONGLONG now) {
     }
 
     for (auto it = autoReleaseRequestTicks_.begin(); it != autoReleaseRequestTicks_.end();) {
-        if (now - it->second < kAutoReleaseRetryMs) {
+        if (now - it->second.requestedAt < kAutoReleaseRetryMs) {
             ++it;
             continue;
         }
@@ -4973,7 +4983,8 @@ void MainWindow::retryPendingAutoReleases(ULONGLONG now) {
             }
         }
 
-        if (!device) {
+        if (!device || device->usageConnectionId != it->second.session ||
+            device->usageStartedFileTime != it->second.interval) {
             activeDeviceStartTicks_.erase(it->first);
             it = autoReleaseRequestTicks_.erase(it);
             continue;
@@ -4986,7 +4997,7 @@ void MainWindow::retryPendingAutoReleases(ULONGLONG now) {
             continue;
         }
 
-        it->second = now;
+        it->second.requestedAt = now;
         try {
             const std::wstring status = service_.stopUsingOwnedDevice(*device);
             markDeviceLocallyReleased(device->endpoint);
@@ -5008,7 +5019,9 @@ void MainWindow::retryPendingAutoReleases(ULONGLONG now) {
 
 void MainWindow::requestAutoRelease(DeviceViewModel& device, const wchar_t* reason) {
     AuditLogger::logDeviceAction(L"STOP REASON", device, reason, L"DistControl releases the token automatically.");
-    autoReleaseRequestTicks_[device.endpoint] = GetTickCount64();
+    autoReleaseRequestTicks_[device.endpoint] = {
+        GetTickCount64(), device.usageConnectionId, device.usageStartedFileTime
+    };
     activeDeviceStartTicks_.erase(device.endpoint);
     updateTreeTimerText();
     updateStatus(L"Освобождаем токен...");
@@ -5041,6 +5054,8 @@ void MainWindow::markDeviceLocallyReleased(const std::wstring& endpoint) {
             device.usedAt.clear();
             device.usageStartedAt.clear();
             device.usageStartedFileTime = 0;
+            device.usageClock = {};
+            device.usageConnectionId.clear();
         }
     };
 

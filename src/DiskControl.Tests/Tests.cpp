@@ -1756,6 +1756,41 @@ void testUsageElapsedUsesUtcAndLegacyText() {
         "Unknown start time must be reported as unknown.");
 }
 
+void testTimerClockAndSessionRestart() {
+    unsigned long long elapsed = 0;
+    const UsageClockAnchor anchor{L"this-boot", 60000};
+    for (auto utcNow : {1000000ULL, 999999999999ULL}) {
+        require(usageElapsedMs(L"", 10000000, anchor, L"this-boot", 360000, utcNow, elapsed) &&
+            elapsed == 300000, "T010: elapsed time on this boot must ignore wall-clock changes.");
+    }
+    require(usageElapsedMs(L"", 10000000, anchor, L"another-boot", 360000, 50000000, elapsed) &&
+        elapsed == 4000, "A different boot must use stored UTC rather than an unrelated tick counter.");
+
+    UsageSyncFixture f(L"timer-session");
+    const auto first = f.sync.markUsed(f.device, f.user);
+    UsageStateSync reopened(f.sharedPath, f.localPath);
+    auto snapshot = reopened.snapshot();
+    require(!usageBootId().empty() && snapshot.size() == 1 &&
+        snapshot[0].clock.bootId == first.clock.bootId &&
+        snapshot[0].clock.startTickMs == first.clock.startTickMs &&
+        snapshot[0].connectionId == first.connectionId, "T010: clock anchor was lost after rereading disk.");
+    reopened.markReleased(f.device, f.user);
+    const auto second = reopened.markUsed(f.device, f.user);
+    bool rejected = false;
+    try {
+        reopened.markUsed(f.device, f.user, {}, {}, {}, {}, true, first.connectionId, first.eventFileTime);
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    require(rejected && reopened.snapshot().at(0).connectionId == second.connectionId,
+        "T020: a stale renewal must not modify the new session.");
+    const auto renewed = reopened.markUsed(f.device, f.user, {}, {}, {}, {}, true,
+        second.connectionId, second.eventFileTime);
+    require(renewed.connectionId == second.connectionId && renewed.clock.bootId == second.clock.bootId &&
+        renewed.clock.startTickMs >= second.clock.startTickMs,
+        "Renewal must keep the current session and update its clock anchor.");
+}
+
 void testBackgroundSyncSchedule() {
     require(UsageStateSync::isBackgroundSyncDue(0, 1000, 0), "The first synchronization must start at once.");
     require(!UsageStateSync::isBackgroundSyncDue(0, 20000, 1000),
@@ -2875,6 +2910,7 @@ int wmain(int argc, wchar_t** argv) {
         testUsageReportOwnerTransitions();
         testUsageReportHtmlEscapesData();
         testUsageElapsedUsesUtcAndLegacyText();
+        testTimerClockAndSessionRestart();
         testBackgroundSyncSchedule();
         testQuickRefreshReusesUnchangedDeviceInfo();
         testSharedVpnDetection();

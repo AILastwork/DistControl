@@ -1398,13 +1398,21 @@ std::wstring DeviceAccessService::forceDisconnectLocalTokens(const std::wstring&
         : L"Принудительно отключено токенов: " + std::to_wstring(released) + L".";
 }
 
-void DeviceAccessService::refreshUsageTimer(const DeviceViewModel& device) const {
+UsageStateRecord DeviceAccessService::refreshUsageTimer(const DeviceViewModel& device) const {
     try {
         PolicyManager policy;
         UsageStateSync sync(policy.usageStatePath());
-        sync.markUsed(toParsedDevice(device), PolicyManager::currentUserName(), {}, {}, {}, {}, true);
+        IpcClient ipc(policy.pipeName());
+        const auto verified = loadCurrentDevice(ipc, device, 3000);
+        const auto user = PolicyManager::currentUserName();
+        if (!DeviceParser::isLocalUsage(DeviceParser::parseUsage(verified.inUseBy, user),
+            UsageStateStore::currentComputerName()))
+            throw std::runtime_error("Token session owner is no longer confirmed.");
+        const auto record = sync.markUsed(toParsedDevice(verified), user, {}, {}, {}, {}, true,
+            device.usageConnectionId, device.usageStartedFileTime);
         sync.requestBackgroundSync(policy.pipeName());
         AuditLogger::logDeviceAction(L"USAGE TIMER", device, L"OK", L"Таймер обновлён на компьютере; общая папка синхронизируется в фоне.");
+        return record;
     }
     catch (const std::exception& error) {
         AuditLogger::logDeviceAction(L"USAGE TIMER", device, L"ERROR", widenAscii(error.what()));
@@ -1870,8 +1878,19 @@ std::vector<DeviceViewModel> DeviceAccessService::listDevices(
             try {
                 usageState.applyRecordedUsage(device, usageRecords);
                 if (usageState.tryGetRecord(device, usageRecord, usageRecords)) {
-                    usageStartedAt = usageRecord.updatedAt;
-                    usageStartedFileTime = usageRecord.eventFileTime;
+                    auto owner = DeviceParser::parseUsage(device.inUseBy, usageRecord.user);
+                    const auto computer = UsageStateStore::currentComputerName();
+                    const bool confirmed = owner.locationText.empty()
+                        ? equalsIgnoreCase(device.inUseBy, L"YOU") &&
+                          equalsIgnoreCase(usageRecord.computer, computer) &&
+                          equalsIgnoreCase(usageRecord.user, PolicyManager::currentUserName())
+                        : DeviceParser::isLocalUsage(owner, usageRecord.computer);
+                    if (confirmed) {
+                        usageStartedAt = usageRecord.updatedAt;
+                        usageStartedFileTime = usageRecord.eventFileTime;
+                    } else {
+                        usageRecord = {};
+                    }
                 }
             }
             catch (const std::exception& error) {
@@ -1889,6 +1908,10 @@ std::vector<DeviceViewModel> DeviceAccessService::listDevices(
                 if (deviceInfoLoaded) applyAccessEvaluation(view, device, activeRules,
                     policyUser.empty() ? PolicyManager::currentUserName() : policyUser);
                 view.usageStartedFileTime = usageStartedFileTime;
+                view.usageConnectionId = usageRecord.connectionId;
+                if (equalsIgnoreCase(usageRecord.computer, UsageStateStore::currentComputerName())) {
+                    view.usageClock = usageRecord.clock;
+                }
                 view.listLine = deviceInfoLoaded ? device.listLine : std::wstring{};
                 view.infoInUseBy = infoInUseBy;
                 view.vpnProfileId = vpnProfileIdForDevice(device, activeRules);

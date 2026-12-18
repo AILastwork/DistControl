@@ -5,6 +5,11 @@
 #include <string>
 #include <vector>
 
+struct UsageClockAnchor {
+    std::wstring bootId;
+    unsigned long long startTickMs = 0;
+};
+
 struct UsageStateRecord {
     std::wstring endpoint;
     std::wstring nickname;
@@ -19,11 +24,17 @@ struct UsageStateRecord {
     std::wstring connectionId;
     unsigned long long eventFileTime = 0;
     std::wstring hubIp;
+    UsageClockAnchor clock;
 };
 
 // Elapsed milliseconds of a usage period. The UTC event time is used when it
 // is known; records from older versions only have local "updatedAt" text.
 bool usageElapsedMs(const std::wstring& startedAtLocal, unsigned long long startedFileTime,
+    unsigned long long nowFileTime, unsigned long long& elapsedMs);
+
+const std::wstring& usageBootId();
+bool usageElapsedMs(const std::wstring& startedAtLocal, unsigned long long startedFileTime,
+    const UsageClockAnchor& anchor, const std::wstring& bootId, unsigned long long nowTickMs,
     unsigned long long nowFileTime, unsigned long long& elapsedMs);
 
 class UsageStateStore {
