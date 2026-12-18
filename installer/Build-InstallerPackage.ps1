@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [switch]$SkipBuild,
+    [switch]$BootstrapOnly,
     [switch]$SkipSetupExe,
     [switch]$VersionedSetup,
     [string]$CertificateThumbprint,
@@ -141,7 +142,7 @@ function Build-SetupExe {
     if (Test-Path -LiteralPath $SetupStubPath) {
         Remove-Item -LiteralPath $SetupStubPath -Force
     }
-    if (Test-Path -LiteralPath $SetupExePath) {
+    if (-not $BootstrapOnly -and (Test-Path -LiteralPath $SetupExePath)) {
         try {
             Remove-Item -LiteralPath $SetupExePath -Force
         }
@@ -171,6 +172,7 @@ function Build-SetupExe {
         throw "Setup bootstrapper build failed."
     }
 
+    if ($BootstrapOnly) { return }
     $zipInfo = Get-Item -LiteralPath $ZipPath
     $output = [System.IO.File]::Open($setupOutputPath, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write)
     try {
@@ -269,6 +271,11 @@ Invoke-CodeSigning -Files @(
 
 Build-UninstallExe
 Invoke-CodeSigning -Files @($UninstallExePath)
+
+if ($BootstrapOnly) {
+    Build-SetupExe
+    return
+}
 
 if (Test-Path -LiteralPath $StageDir) {
     Remove-Item -LiteralPath $StageDir -Recurse -Force

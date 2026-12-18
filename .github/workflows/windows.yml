@@ -131,6 +131,15 @@ jobs:
             dist/DistControl-Server.zip
             dist/DistControl-Server-Setup.exe
 
+      - name: Compile offline installer components without vendor files
+        run: .\installer\Build-InstallerPackage.ps1 -SkipBuild -BootstrapOnly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Installer-components
+          if-no-files-found: error
+          path: |
+            dist/DistControl-Setup.stub.exe
+            dist/Uninstall-DistControl.exe
       - name: Check client redistribution inputs
         id: client
         run: |

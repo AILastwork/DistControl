@@ -6,8 +6,8 @@ using System.Threading;
 
 [assembly: AssemblyTitle("DistControl Server")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.8.23.0")]
-[assembly: AssemblyFileVersion("0.8.23.0")]
+[assembly: AssemblyVersion("0.9.0.1")]
+[assembly: AssemblyFileVersion("0.9.0.1")]
 
 namespace DistControl.Server
 {
