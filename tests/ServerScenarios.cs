@@ -287,6 +287,59 @@ internal static class ServerScenarios
         Console.WriteLine("T007: persistent replay protection and reordered events");
     }
 
+    private static void AgentTimerDelivery(string root)
+    {
+        var store = new ServerStore(root);
+        var agent = Register(store, "PC1", "timer-user");
+        const string sid = "S-1-5-21-10-20-30-1001";
+        var input = new PolicyUpdateRequest { Actor = Admin,
+            ExpectedRevision = store.GetPolicy(agent.ClientId, agent.ClientToken).Revision,
+            PolicyJson = "{\"userAssignments\":[],\"vpnProfiles\":[],\"timerLimitMinutes\":7}" };
+        var policy = store.UpdatePolicy(agent.ClientId, input);
+        input.ExpectedRevision = policy.Revision;
+        input.PolicyJson = input.PolicyJson.Replace(":7", ":481");
+        Reject<InvalidDataException>(() => store.UpdatePolicy(agent.ClientId, input));
+        Check(new ServerStore(root).GetPolicy(agent.ClientId, agent.ClientToken).Revision == policy.Revision,
+            "Timer policy not retained or invalid policy overwrote the revision");
+
+        var state = Path.Combine(root, "state");
+        Directory.CreateDirectory(state);
+        var queue = Path.Combine(state, "usage-sync-abcd.json");
+        var config = Path.Combine(root, "agent.json");
+        var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var start = Session(sid, Guid.NewGuid().ToString("D"), 1, "start", 10);
+        var extend = Session(sid, start.SessionId, 2, "extend", 15);
+        start.TimerLimitMinutes = extend.TimerLimitMinutes = 7;
+        File.WriteAllText(queue, serializer.Serialize(new { serverEvents = new[] { start, extend } }));
+        var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        string prefix = "http://127.0.0.1:" + ((IPEndPoint)socket.LocalEndpoint).Port + "/";
+        socket.Stop();
+        using (var host = new ServerHost(prefix, root))
+        {
+            host.Start();
+            var type = typeof(DistControl.Agent.AgentConfig).Assembly.GetType("DistControl.Agent.AgentWorker", true);
+            var worker = Activator.CreateInstance(type, config);
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            type.GetField("config", flags).SetValue(worker, new DistControl.Agent.AgentConfig {
+                ServerUrl = prefix, ClientId = agent.ClientId, ProfileSid = sid,
+                NetworkStatePath = Path.Combine(state, "network-state.json")
+            });
+            type.GetField("token", flags).SetValue(worker, agent.ClientToken);
+            var upload = type.GetMethod("UploadTimerEvents", flags);
+            upload.Invoke(worker, null);
+            string ack = Path.Combine(root, "usage-sync-abcd.json.ack");
+            Check(File.Exists(ack) && File.ReadAllText(ack) == extend.EventId, "Agent did not acknowledge durable events");
+            File.Delete(ack);
+            upload.Invoke(worker, null);
+            Check(File.ReadAllText(ack) == extend.EventId, "Agent did not acknowledge replay");
+        }
+        var active = new ServerStore(root).ListOpenSessions().Single();
+        Check(active.TimerLimitMinutes == 7 && active.TimerDeadlineUtc.StartsWith("2026-01-01T00:07:15."),
+            "SQLite did not retain the deadline based on the original limit and extension.");
+        Console.WriteLine("SQLite timer policy, agent delivery, replay and deadline passed.");
+    }
+
     public static void Main()
     {
         var root = Path.Combine(Path.GetTempPath(), "dc-test-" + Guid.NewGuid().ToString("N"));
@@ -294,6 +347,7 @@ internal static class ServerScenarios
         {
             CheckEnrollmentIdentity(Path.Combine(root, "identity"));
             SessionJournal(Path.Combine(root, "sessions"));
+            AgentTimerDelivery(Path.Combine(root, "timer-delivery"));
             var store = new ServerStore(root);
             var a = Register(store, "PC1", "alpha");
             var b = Register(store, "PC1", "beta");

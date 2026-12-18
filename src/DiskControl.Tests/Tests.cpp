@@ -1805,6 +1805,23 @@ void testTimerClockAndSessionRestart() {
 
 }
 
+void testSqliteTimerQueue() {
+    UsageSyncFixture f(L"sqlite-timer");
+    const auto started = f.sync.markUsed(f.device, f.user, {}, {}, {}, {}, false, {}, 0, 7);
+    UsageStateSync reopened(f.sharedPath, f.localPath);
+    require(reopened.snapshot().at(0).timerLimitMinutes == 7, "Timer limit lost on restart.");
+    const auto renewed = reopened.markUsed(f.device, f.user, {}, {}, {}, {}, true,
+        started.connectionId, started.eventFileTime, 99);
+    require(renewed.timerLimitMinutes == 7 && renewed.serverSessionId == started.serverSessionId &&
+        renewed.serverSequence == 2, "Renewal must preserve the original limit and server session.");
+    reopened.markReleased(f.device, f.user);
+    std::ifstream file(std::filesystem::path(f.localPath), std::ios::binary);
+    const std::string json((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    require(json.find("serverEvents") != std::string::npos &&
+        json.find("\"start\"") < json.find("\"extend\"") && json.find("\"extend\"") < json.find("\"stop\""),
+        "Start, extend and stop must be queued in delivery order.");
+}
+
 void testBackgroundSyncSchedule() {
     require(UsageStateSync::isBackgroundSyncDue(0, 1000, 0), "The first synchronization must start at once.");
     require(!UsageStateSync::isBackgroundSyncDue(0, 20000, 1000),
@@ -2925,6 +2942,7 @@ int wmain(int argc, wchar_t** argv) {
         testUsageReportHtmlEscapesData();
         testUsageElapsedUsesUtcAndLegacyText();
         testTimerClockAndSessionRestart();
+        testSqliteTimerQueue();
         testBackgroundSyncSchedule();
         testQuickRefreshReusesUnchangedDeviceInfo();
         testSharedVpnDetection();
