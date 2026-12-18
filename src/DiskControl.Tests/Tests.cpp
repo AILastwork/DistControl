@@ -1493,16 +1493,26 @@ void testUsageStateStore() {
     require(snapshot[0].endpoint == device.endpoint, "Usage state snapshot endpoint mismatch.");
 
     ParsedDevice busyFromService = device;
-    busyFromService.inUseBy = L"SYSTEM AT WRK-220";
-    require(store.applyRecordedUsage(busyFromService), "SYSTEM usage should be replaced by recorded owner.");
+    busyFromService.inUseBy = L"SYSTEM AT " + snapshot[0].computer;
+    require(!store.applyRecordedUsage(busyFromService), "A legacy timer without a session ID is not a confirmed owner.");
+    auto confirmed = snapshot;
+    confirmed[0].connectionId = L"confirmed-session";
+    ParsedDevice otherComputer = device;
+    otherComputer.inUseBy = L"SYSTEM AT " + snapshot[0].computer + L"-other";
+    require(!store.applyRecordedUsage(otherComputer, confirmed), "T008: SYSTEM on another workstation must stay unconfirmed.");
+    auto ambiguous = confirmed;
+    ambiguous.push_back(confirmed[0]);
+    ambiguous[1].connectionId = L"another-session";
+    ambiguous[1].user = L"DOMAIN\\bob";
+    require(!store.applyRecordedUsage(busyFromService, ambiguous), "T008: conflicting sessions must not identify an owner.");
+    require(store.applyRecordedUsage(busyFromService, confirmed), "SYSTEM usage should match the confirmed session.");
     require(busyFromService.inUseBy.find(L"DOMAIN\\ivanov") != std::wstring::npos,
-        "Recorded user should be shown instead of SYSTEM.");
+        "Recorded user should be shown for the matching workstation.");
 
     ParsedDevice russianBusyFromService = device;
-    russianBusyFromService.inUseBy = L"СИСТЕМА НА WRK-406";
-    require(store.applyRecordedUsage(russianBusyFromService), "Russian SYSTEM usage should be replaced by recorded owner.");
-    require(russianBusyFromService.inUseBy.find(L"DOMAIN\\ivanov") != std::wstring::npos,
-        "Recorded user should be shown instead of Russian SYSTEM.");
+    russianBusyFromService.inUseBy = L"СИСТЕМА НА 192.0.2.1 (" + snapshot[0].computer + L")";
+    require(store.applyRecordedUsage(russianBusyFromService, confirmed),
+        "SYSTEM with a matching workstation in parentheses should be recognized.");
 
     ParsedDevice freeFromService = device;
     freeFromService.inUseBy = L"NO ONE";

@@ -552,13 +552,25 @@ bool UsageStateStore::applyRecordedUsage(
         return false;
     }
 
-    for (const UsageStateRecord& record : records) {
-        if (equalsIgnoreCase(record.endpoint, device.endpoint) && !record.user.empty()) {
-            device.inUseBy = usageText(record);
-            return true;
-        }
+    auto location = DeviceParser::parseUsage(device.inUseBy, L"");
+    if (location.locationText.empty() || device.product.empty()) return false;
+    // Reuse the workstation comparison without treating SYSTEM as a user.
+    location.isUsedByCurrentUser = true;
+    const UsageStateRecord* match = nullptr;
+    for (const auto& record : records) {
+        if (!equalsIgnoreCase(record.endpoint, device.endpoint) ||
+            !equalsIgnoreCase(record.product, device.product) ||
+            record.user.empty() || record.computer.empty() || record.connectionId.empty() ||
+            !DeviceParser::isLocalUsage(location, record.computer)) continue;
+        if (!device.serverAddress.empty() && !record.hubIp.empty() &&
+            !equalsIgnoreCase(device.serverAddress, record.hubIp)) continue;
+        if (match && (match->connectionId != record.connectionId ||
+            !equalsIgnoreCase(match->user, record.user))) return false;
+        match = &record;
     }
-    return false;
+    if (!match) return false;
+    device.inUseBy = usageText(*match);
+    return true;
 }
 
 bool UsageStateStore::tryGetRecord(const ParsedDevice& device, UsageStateRecord& record) const {
