@@ -20,6 +20,8 @@ internal static class TestServerStore
             EnrollRequest request = new EnrollRequest
             {
                 RequestToken = "request-a",
+                InstallationId = Guid.NewGuid().ToString("D"),
+                ProfileSid = "S-1-5-21-10-20-30-1001",
                 MachineName = "TEST-PC",
                 UserName = @"OSNOVA\test.user",
                 AppVersion = "0.8.18",

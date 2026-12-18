@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
 using System.Threading;
@@ -21,6 +22,8 @@ namespace DistControl.Agent
 {
     public sealed class AgentConfig
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string ServerUrl = "";
         public string ProtectedEnrollmentRequestToken = "";
         public string ClientId = "";
@@ -42,6 +45,8 @@ namespace DistControl.Agent
 
     public sealed class EnrollRequest
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string RequestToken = "";
         public string MachineName = "";
         public string UserName = "";
@@ -227,6 +232,16 @@ namespace DistControl.Agent
         private bool EnsureEnrolled()
         {
             if (!String.IsNullOrWhiteSpace(config.ClientId) && !String.IsNullOrWhiteSpace(token)) return true;
+            if (String.IsNullOrWhiteSpace(config.ProfileSid))
+            {
+                config.ProfileSid = ((SecurityIdentifier)new NTAccount(config.TargetUser)
+                    .Translate(typeof(SecurityIdentifier))).Value;
+            }
+            if (String.IsNullOrWhiteSpace(config.InstallationId))
+            {
+                config.InstallationId = Guid.NewGuid().ToString("D");
+                enrollmentRequestToken = "";
+            }
             if (String.IsNullOrWhiteSpace(enrollmentRequestToken))
             {
                 enrollmentRequestToken = RandomToken(32);
@@ -237,6 +252,8 @@ namespace DistControl.Agent
             EnrollRequest request = new EnrollRequest
             {
                 RequestToken = enrollmentRequestToken,
+                InstallationId = config.InstallationId,
+                ProfileSid = config.ProfileSid,
                 MachineName = Environment.MachineName,
                 UserName = config.TargetUser,
                 AppVersion = AppVersion(),

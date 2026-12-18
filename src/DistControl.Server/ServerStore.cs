@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -40,6 +41,21 @@ namespace DistControl.Server
                 if (String.IsNullOrWhiteSpace(request.MachineName))
                     throw new InvalidDataException("Клиент не передал имя компьютера.");
 
+                Guid installationId;
+                if (!Guid.TryParse(request.InstallationId, out installationId) || installationId == Guid.Empty)
+                    throw new InvalidDataException("Требуется ID установки агента.");
+                string profileSid;
+                try
+                {
+                    var sid = new SecurityIdentifier(request.ProfileSid ?? "");
+                    if (!sid.IsAccountSid()) throw new ArgumentException();
+                    profileSid = sid.Value;
+                }
+                catch (ArgumentException) { throw new InvalidDataException("Требуется SID профиля Windows."); }
+                string installation = installationId.ToString("D");
+                if (data.Clients.Any(c => c.InstallationId == installation && c.ProfileSid == profileSid))
+                    throw new InvalidOperationException("Установка уже зарегистрирована. При утрате токена согласуйте отзыв регистрации с администратором.");
+
                 string requestTokenHash = Hash(request.RequestToken);
                 PendingEnrollmentRecord pending = data.PendingEnrollments.FirstOrDefault(delegate(PendingEnrollmentRecord item)
                 {
@@ -51,6 +67,8 @@ namespace DistControl.Server
                     {
                         Id = Guid.NewGuid().ToString("N"),
                         RequestTokenHash = requestTokenHash,
+                        InstallationId = installation,
+                        ProfileSid = profileSid,
                         MachineName = request.MachineName ?? "",
                         UserName = request.UserName ?? "",
                         AppVersion = request.AppVersion ?? "",
@@ -67,8 +85,8 @@ namespace DistControl.Server
                 }
                 else
                 {
-                    pending.MachineName = request.MachineName ?? pending.MachineName;
-                    pending.UserName = request.UserName ?? pending.UserName;
+                    if (pending.InstallationId != installation || pending.ProfileSid != profileSid)
+                        throw new InvalidDataException("ID установки или SID отличается от исходной заявки.");
                     pending.AppVersion = request.AppVersion ?? pending.AppVersion;
                     pending.AgentVersion = request.AgentVersion ?? pending.AgentVersion;
                     pending.LastRequestUtc = UtcNow();
@@ -95,23 +113,18 @@ namespace DistControl.Server
                     };
                 }
 
-                ClientRecord existing = data.Clients.FirstOrDefault(delegate(ClientRecord c)
-                {
-                    return String.Equals(c.MachineName, request.MachineName, StringComparison.OrdinalIgnoreCase) &&
-                        String.Equals(c.UserName, request.UserName, StringComparison.OrdinalIgnoreCase);
-                });
-
                 string token = RandomToken(32);
-                if (existing == null)
+                var existing = new ClientRecord
                 {
-                    existing = new ClientRecord();
-                    existing.Id = Guid.NewGuid().ToString("N");
-                    existing.MachineName = request.MachineName ?? "";
-                    existing.UserName = request.UserName ?? "";
-                    existing.PolicyJson = String.IsNullOrWhiteSpace(request.PolicyJson) ? EmptyPolicy() : request.PolicyJson;
-                    existing.PolicyRevision = PolicyRevision(existing.PolicyJson);
-                    data.Clients.Add(existing);
-                }
+                    Id = Guid.NewGuid().ToString("N"),
+                    InstallationId = pending.InstallationId,
+                    ProfileSid = pending.ProfileSid,
+                    MachineName = pending.MachineName,
+                    UserName = pending.UserName,
+                    PolicyJson = pending.PolicyJson
+                };
+                existing.PolicyRevision = PolicyRevision(existing.PolicyJson);
+                data.Clients.Add(existing);
 
                 existing.TokenHash = Hash(token);
                 existing.AppVersion = request.AppVersion ?? "";
@@ -143,6 +156,8 @@ namespace DistControl.Server
                     return new PendingEnrollmentSummary
                     {
                         Id = item.Id,
+                        InstallationId = item.InstallationId,
+                        ProfileSid = item.ProfileSid,
                         MachineName = item.MachineName,
                         UserName = item.UserName,
                         AppVersion = item.AppVersion,
@@ -221,8 +236,6 @@ namespace DistControl.Server
             lock (sync)
             {
                 ClientRecord client = RequireClientLocked(clientId, token);
-                client.MachineName = request.MachineName ?? client.MachineName;
-                client.UserName = request.UserName ?? client.UserName;
                 client.AppVersion = request.AppVersion ?? "";
                 client.AgentVersion = request.AgentVersion ?? "";
                 client.AppliedPolicyRevision = request.AppliedPolicyRevision ?? "";
@@ -327,6 +340,8 @@ namespace DistControl.Server
                     return new ClientSummary
                     {
                         Id = c.Id,
+                        InstallationId = c.InstallationId,
+                        ProfileSid = c.ProfileSid,
                         MachineName = c.MachineName,
                         UserName = c.UserName,
                         AppVersion = c.AppVersion,

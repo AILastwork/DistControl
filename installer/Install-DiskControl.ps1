@@ -1284,7 +1284,12 @@ function Initialize-CentralAgentConfig {
     $appliedHubRevision = if ($existing) { [string]$existing.AppliedHubRevision } else { "" }
     $hubStatus = if ($existing) { [string]$existing.HubStatus } else { "" }
 
+    $installationId = if ($existing -and $existing.InstallationId) { [string]$existing.InstallationId } else { [guid]::NewGuid().ToString('D') }
+    if ($existing -and !$existing.InstallationId) { $protectedEnrollmentRequestToken = "" }
+
     $configuration = [ordered]@{
+        InstallationId = $installationId
+        ProfileSid = $EffectiveTargetUserSid
         ServerUrl = $serverUrl
         ClientId = $clientId
         ProtectedClientToken = $protectedToken

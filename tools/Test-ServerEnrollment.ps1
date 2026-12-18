@@ -50,6 +50,8 @@ try {
     [void]$store.AuthenticateClient("existing-client", "existing-client-token")
     $request = [Activator]::CreateInstance($requestType)
     $request.RequestToken = "test-request-secret"
+    $request.InstallationId = [guid]::NewGuid().ToString()
+    $request.ProfileSid = 'S-1-5-21-10-20-30-1001'
     $request.MachineName = "WRK-TEST"
     $request.UserName = "OSNOVA\test"
     $request.AppVersion = "0.8.11"

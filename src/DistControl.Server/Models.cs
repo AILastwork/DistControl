@@ -31,6 +31,8 @@ namespace DistControl.Server
 
     public sealed class PendingEnrollmentRecord
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string Id = "";
         public string RequestTokenHash = "";
         public string MachineName = "";
@@ -49,6 +51,8 @@ namespace DistControl.Server
 
     public sealed class ClientRecord
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string Id = "";
         public string TokenHash = "";
         public string MachineName = "";
@@ -124,6 +128,8 @@ namespace DistControl.Server
 
     public sealed class EnrollRequest
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string RequestToken = "";
         public string MachineName = "";
         public string UserName = "";
@@ -145,6 +151,8 @@ namespace DistControl.Server
 
     public sealed class PendingEnrollmentSummary
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string Id = "";
         public string MachineName = "";
         public string UserName = "";
@@ -216,6 +224,8 @@ namespace DistControl.Server
 
     public sealed class ClientSummary
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string Id = "";
         public string MachineName = "";
         public string UserName = "";

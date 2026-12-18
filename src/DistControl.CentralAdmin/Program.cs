@@ -38,6 +38,8 @@ namespace DistControl.CentralAdmin
 
     public sealed class ClientSummary
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string Id = "";
         public string MachineName = "";
         public string UserName = "";
@@ -73,6 +75,8 @@ namespace DistControl.CentralAdmin
 
     public sealed class PendingEnrollmentSummary
     {
+        public string InstallationId = "";
+        public string ProfileSid = "";
         public string Id = "";
         public string MachineName = "";
         public string UserName = "";
@@ -629,6 +633,8 @@ namespace DistControl.CentralAdmin
                     Состояние = c.Online ? "В сети" : "Не в сети",
                     Компьютер = c.MachineName,
                     Пользователь = c.UserName,
+                    SID = c.ProfileSid,
+                    Установка = c.InstallationId,
                     Программа = c.AppVersion,
                     Агент = c.AgentVersion,
                     Последняя_связь = LocalTime(c.LastSeenUtc),
@@ -698,6 +704,8 @@ namespace DistControl.CentralAdmin
                         Состояние = item.Status,
                         Компьютер = item.MachineName,
                         Пользователь = item.UserName,
+                    SID = item.ProfileSid,
+                    Установка = item.InstallationId,
                         Программа = item.AppVersion,
                         Агент = item.AgentVersion,
                         IP = item.LastIpAddress,

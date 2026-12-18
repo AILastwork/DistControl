@@ -11,6 +11,8 @@ function Save-Observation($Name, $Actual) {
 function Register-TestClient($Name) {
     $request = [DistControl.Server.EnrollRequest]::new()
     $request.RequestToken = [guid]::NewGuid().ToString()
+    $request.InstallationId = [guid]::NewGuid().ToString()
+    $request.ProfileSid = 'S-1-5-21-10-20-30-1001'
     $request.MachineName = "PC-$Name"
     $request.UserName = "LAB\$Name"
     $pending = $store.Enroll($request, '192.0.2.1')

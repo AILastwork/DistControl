@@ -25,6 +25,7 @@ internal static class ServerScenarios
     {
         var request = new EnrollRequest {
             RequestToken = Guid.NewGuid().ToString("N"), MachineName = machine,
+            InstallationId = Guid.NewGuid().ToString("D"), ProfileSid = "S-1-5-21-10-20-30-1001",
             UserName = user, AppVersion = "0.8.23", AgentVersion = "0.8.23"
         };
         var pending = store.Enroll(request, "192.0.2.1");
@@ -162,11 +163,51 @@ internal static class ServerScenarios
         Console.WriteLine("T043 T044: publication hash and assignment cancellation");
     }
 
+    private static void CheckEnrollmentIdentity(string root)
+    {
+        var store = new ServerStore(root);
+        const string sid = "S-1-5-21-10-20-30-1020";
+        var request = new EnrollRequest {
+            MachineName = "PC", UserName = @"LAB\alice", ProfileSid = sid,
+            InstallationId = Guid.NewGuid().ToString("D"), RequestToken = "first"
+        };
+        var pending = store.Enroll(request, "192.0.2.1");
+        Check(store.ListPendingEnrollments().Single().ProfileSid == sid, "Missing profile SID for approval");
+        store.DecideEnrollment(pending.RequestId, true, Admin);
+        request.ProfileSid = "S-1-5-21-10-20-30-1021";
+        Reject<InvalidDataException>(() => store.Enroll(request, "192.0.2.1"));
+        request.ProfileSid = sid;
+        request.UserName = @"LAB\different";
+        var original = store.Enroll(request, "192.0.2.1");
+        Check(original.Approved, "Bound request could not complete");
+        store.Heartbeat(original.ClientId, original.ClientToken,
+            new HeartbeatRequest { MachineName = "OtherPC", UserName = request.UserName }, "192.0.2.1");
+        var client = new ServerStore(root).ListClients().Single();
+        Check(client.MachineName == "PC" && client.UserName == @"LAB\alice" &&
+              client.InstallationId == request.InstallationId && client.ProfileSid == sid,
+              "Agent overwrote approved identity");
+        request.RequestToken = "second";
+        Reject<InvalidOperationException>(() => store.Enroll(request, "192.0.2.1"));
+        request.InstallationId = Guid.NewGuid().ToString("D");
+        request.UserName = client.UserName;
+        var second = store.Enroll(request, "192.0.2.1");
+        store.DecideEnrollment(second.RequestId, true, Admin);
+        var other = store.Enroll(request, "192.0.2.1");
+        Check(other.Approved && other.ClientId != original.ClientId, "Same display name reused the original registration");
+        Reject<UnauthorizedAccessException>(() => store.GetPolicy(original.ClientId, other.ClientToken));
+        Check(store.GetPolicy(original.ClientId, original.ClientToken) != null, "Original token was rotated");
+        request.InstallationId = Guid.NewGuid().ToString("D");
+        request.ProfileSid = "invalid";
+        Reject<InvalidDataException>(() => store.Enroll(request, "192.0.2.1"));
+        Console.WriteLine("A02: registration identity is bound to the approved installation and profile");
+    }
+
     public static void Main()
     {
         var root = Path.Combine(Path.GetTempPath(), "dc-test-" + Guid.NewGuid().ToString("N"));
         try
         {
+            CheckEnrollmentIdentity(Path.Combine(root, "identity"));
             var store = new ServerStore(root);
             var a = Register(store, "PC1", "alpha");
             var b = Register(store, "PC1", "beta");
