@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$Version,
+    [switch]$SkipBuild,
     [string]$OutputPath
 )
 
@@ -14,8 +15,10 @@ if ([string]::IsNullOrWhiteSpace($OutputPath)) {
     $OutputPath = Join-Path $root ("dist\DistControl-Update-{0}.zip" -f $Version)
 }
 
-& (Join-Path $PSScriptRoot "Build-CentralComponents.ps1")
-if ($LASTEXITCODE -ne 0) { throw "Central components build failed." }
+if (-not $SkipBuild) {
+    & (Join-Path $PSScriptRoot "Build-CentralComponents.ps1")
+    if ($LASTEXITCODE -ne 0) { throw "Central components build failed." }
+}
 
 $files = @(
     @{ Source = (Join-Path $release "DistControl.exe"); Target = "DistControl.exe" },

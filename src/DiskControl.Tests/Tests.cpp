@@ -1828,6 +1828,21 @@ void testSqliteTimerQueue() {
     auto stale = renewed;
     reopened.applyTimerCommand(stale, [](const auto&) { return true; });
     require(reopened.snapshot().at(0).serverSequence == 3, "Repeated timer command.");
+    auto sendAdd = [&](const char* expiry, unsigned int minutes) {
+        std::ofstream command(std::filesystem::path(f.localPath + L".command"));
+        command << R"({"Id":"12345678901234567890123456789013","SessionId":")" << narrowAscii(observed.serverSessionId)
+            << R"(","IntervalSequence":3,"Type":"ADD_TIMER","Minutes":)" << minutes << R"(,"ExpiresFileTime":")" << expiry << R"("})";
+        command.close();
+        reopened.applyTimerCommand(observed, [](const auto&) { return true; });
+    };
+    sendAdd("1", 1);
+    sendAdd("200000000000000000", 480);
+    require(observed.serverSequence == 3, "Expired or oversized command accepted.");
+    sendAdd("200000000000000000", 2);
+    require(observed.serverSequence == 4 && observed.periodMs > 240000 && observed.periodMs <= 300000,
+        "Extension lost time remaining in the active interval.");
+    const auto reset = reopened.markUsed(f.device, f.user, {}, {}, {}, {}, true, observed.connectionId, observed.eventFileTime);
+    require(reset.periodMs == 0 && reset.timerLimitMinutes == 7, "User renewal did not restore the session limit.");
     DeleteFileW((f.localPath + L".command").c_str());
     reopened.markReleased(f.device, f.user);
     std::ifstream file(std::filesystem::path(f.localPath), std::ios::binary);

@@ -107,7 +107,9 @@ jobs:
           Get-Item build/x64/Release/DistControl.exe, dist/DistControl-Server-Setup.exe, dist/DistControl-Server.zip
           if (!(Test-Path dist/DistControl-AdminConsole-*.zip)) { throw 'Missing console archive' }
 
-          Get-ChildItem dist/DistControl-Server.zip, dist/DistControl-Server-Setup.exe, dist/DistControl-AdminConsole-*.zip |
+          $version = [Diagnostics.FileVersionInfo]::GetVersionInfo("$PWD\build\x64\Release\DistControl.exe").FileVersion
+          .\tools\Build-ClientUpdatePackage.ps1 -SkipBuild -Version $version
+          Get-ChildItem dist/DistControl-Update-*.zip, dist/DistControl-Server.zip, dist/DistControl-Server-Setup.exe, dist/DistControl-AdminConsole-*.zip |
             Get-FileHash -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } |
             Set-Content dist/SHA256SUMS.txt -Encoding ASCII
@@ -128,6 +130,7 @@ jobs:
             build/central/*.exe
             dist/DistControl-AdminConsole-*.zip
             dist/SHA256SUMS.txt
+            dist/DistControl-Update-*.zip
             dist/DistControl-Server.zip
             dist/DistControl-Server-Setup.exe
 
