@@ -1789,6 +1789,20 @@ void testTimerClockAndSessionRestart() {
     require(renewed.connectionId == second.connectionId && renewed.clock.bootId == second.clock.bootId &&
         renewed.clock.startTickMs >= second.clock.startTickMs,
         "Renewal must keep the current session and update its clock anchor.");
+    auto beforeClockChange = second;
+    beforeClockChange.eventFileTime = 10000000;
+    beforeClockChange.clock.startTickMs = 1000;
+    auto afterClockChange = renewed;
+    afterClockChange.eventFileTime = 100;
+    afterClockChange.clock.startTickMs = 2000;
+    f.shared.applyUsedRecord(beforeClockChange);
+    f.shared.applyUsedRecord(afterClockChange);
+    f.shared.applyReleasedRecord(beforeClockChange);
+    require(f.shared.snapshot().at(0).clock.startTickMs == 2000,
+        "A wall-clock change must not discard the new interval or let an old release remove it.");
+    f.shared.applyReleasedRecord(afterClockChange);
+    require(f.shared.snapshot().empty(), "The current interval can still be released.");
+
 }
 
 void testBackgroundSyncSchedule() {

@@ -399,7 +399,17 @@ JsonValue recordsJson(const std::vector<UsageStateRecord>& records) {
     return result;
 }
 
+bool comparableTimerIntervals(const UsageStateRecord& left, const UsageStateRecord& right) {
+    return !left.connectionId.empty() && left.connectionId == right.connectionId &&
+        equalsIgnoreCase(left.computer, right.computer) && !left.clock.bootId.empty() &&
+        left.clock.bootId == right.clock.bootId;
+}
+
 bool recordIsNewer(const UsageStateRecord& existing, const UsageStateRecord& incoming) {
+    if (comparableTimerIntervals(existing, incoming) &&
+        existing.clock.startTickMs != incoming.clock.startTickMs) {
+        return existing.clock.startTickMs > incoming.clock.startTickMs;
+    }
     if (existing.eventFileTime != 0 && incoming.eventFileTime != 0) {
         return existing.eventFileTime > incoming.eventFileTime;
     }
@@ -570,7 +580,9 @@ void UsageStateStore::applyReleasedRecord(const UsageStateRecord& record) const 
             equalsIgnoreCase(item.user, record.user) &&
             equalsIgnoreCase(item.computer, record.computer) &&
             (record.connectionId.empty() || item.connectionId.empty() || item.connectionId == record.connectionId) &&
-            !recordIsNewer(item, record);
+            (comparableTimerIntervals(item, record)
+                ? item.clock.startTickMs <= record.clock.startTickMs
+                : !recordIsNewer(item, record));
     }), records.end());
     if (records.size() != before) {
         writeRecords(records);
