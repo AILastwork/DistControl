@@ -43,8 +43,16 @@ namespace DistControl.CentralAdmin
         public int? TimerRemainingSeconds = null;
     }
 
+    public sealed class TimerSettings
+    {
+        public int Minutes = 20;
+        public string Revision = "default";
+    }
+
     public sealed class ClientSummary
     {
+        public int TimerMinutes = 20;
+        public bool InheritedTimer = true;
         public string InstallationId = "";
         public string ProfileSid = "";
         public string Id = "";
@@ -396,6 +404,11 @@ namespace DistControl.CentralAdmin
             sessionsPage.Controls.Add(sessionsGrid);
             sessionsPage.Controls.Add(sessionStatus);
             tabs.TabPages.Add(sessionsPage);
+            var settings = new TabPage("Настройки");
+            var timers = new Button { Left = 16, Top = 16, Width = 260, Height = 38, Text = "Таймеры · общий лимит…" };
+            timers.Click += async delegate { await EditTimerAsync(true); };
+            settings.Controls.Add(timers);
+            tabs.TabPages.Add(settings);
             tabs.Selected += async delegate
             {
                 countdown.Enabled = tabs.SelectedTab == sessionsPage;
@@ -778,6 +791,7 @@ namespace DistControl.CentralAdmin
                     Пользователь = c.UserName,
                     SID = c.ProfileSid,
                     Установка = c.InstallationId,
+                    Таймер = c.TimerMinutes + " мин · " + (c.InheritedTimer ? "общий" : "профиль"),
                     Программа = c.AppVersion,
                     Агент = c.AgentVersion,
                     Последняя_связь = LocalTime(c.LastSeenUtc),
@@ -1326,25 +1340,29 @@ namespace DistControl.CentralAdmin
             }
         }
 
-        private async Task EditTimerAsync()
+        private async Task EditTimerAsync(bool global = false)
         {
-            ClientSummary client = SelectedClient();
-            if (client == null) return;
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+            ClientSummary client = global ? null : SelectedClient();
+            if (!global && client == null) return;
             SetBusy(true, "Читаем лимит таймера…");
             try
             {
-                string route = "/api/v1/admin/clients/" + client.Id + "/policy";
-                var current = await Task.Run(() => api.Json<PolicyResponse>("GET", route, null));
-                var policy = json.Deserialize<Dictionary<string, object>>(current.PolicyJson);
+                string route = global ? "/api/v1/admin/timers" : "/api/v1/admin/clients/" + client.Id + "/policy";
+                CentralApi target = api;
+                var common = await Task.Run(() => target.Json<TimerSettings>("GET", "/api/v1/admin/timers", null));
+                var current = global ? null : await Task.Run(() => target.Json<PolicyResponse>("GET", route, null));
+                var policy = global ? new Dictionary<string, object>() : json.Deserialize<Dictionary<string, object>>(current.PolicyJson);
                 object saved;
                 int configured = policy.TryGetValue("timerLimitMinutes", out saved) && saved is int ? (int)saved : 0;
-                using (var dialog = new Form { Text = "Таймер · " + client.UserName, Width = 415, Height = 165,
+                if (global) configured = common.Minutes;
+                using (var dialog = new Form { Text = global ? "Общий таймер" : "Таймер · " + client.UserName, Width = 415, Height = 165,
                     StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                     MaximizeBox = false, MinimizeBox = false })
                 {
                     var label = new Label { Left = 12, Top = 12, Width = 380,
-                        Text = "Лимит для новых подключений, мин (0 — 20 мин по умолчанию)" };
-                    var input = new NumericUpDown { Left = 12, Top = 42, Width = 100, Minimum = 0,
+                        Text = global ? "Лимит новых подключений, от 1 до 480 минут" : "Лимит в минутах. 0 — наследовать общий (" + common.Minutes + " мин)" };
+                    var input = new NumericUpDown { Left = 12, Top = 42, Width = 100, Minimum = global ? 1 : 0,
                         Maximum = 480, Value = Math.Max(0, Math.Min(480, configured)) };
                     var save = new Button { Left = 198, Top = 78, Width = 100, Text = "Сохранить", DialogResult = DialogResult.OK };
                     var cancel = new Button { Left = 305, Top = 78, Width = 85, Text = "Отмена", DialogResult = DialogResult.Cancel };
@@ -1352,11 +1370,16 @@ namespace DistControl.CentralAdmin
                     dialog.AcceptButton = save;
                     dialog.CancelButton = cancel;
                     if (dialog.ShowDialog(this) != DialogResult.OK || (int)input.Value == configured) return;
-                    if (input.Value == 0) policy.Remove("timerLimitMinutes");
+                    if (global) common.Minutes = (int)input.Value;
+                    else if (input.Value == 0) policy.Remove("timerLimitMinutes");
                     else policy["timerLimitMinutes"] = (int)input.Value;
                 }
-                var request = new PolicyUpdateRequest { ExpectedRevision = current.Revision, PolicyJson = json.Serialize(policy) };
-                await Task.Run(() => api.Json<PolicyResponse>("PUT", route, request));
+                if (global) await Task.Run(() => target.Json<TimerSettings>("PUT", route, common));
+                else
+                {
+                    var request = new PolicyUpdateRequest { ExpectedRevision = current.Revision, PolicyJson = json.Serialize(policy) };
+                    await Task.Run(() => target.Json<PolicyResponse>("PUT", route, request));
+                }
                 await RefreshClientsAsync();
                 SetOperationResult("Лимит сохранён. Он вступит в силу при следующем подключении токена после синхронизации.");
             }

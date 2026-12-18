@@ -311,6 +311,19 @@ internal static class ServerScenarios
         Check(new ServerStore(root).GetPolicy(agent.ClientId, agent.ClientToken).Revision == policy.Revision,
             "Timer policy not retained or invalid policy overwrote the revision");
 
+        var inherited = Register(store, "PC2", "timer-peer");
+        var originalPolicy = store.GetPolicyForAdmin(inherited.ClientId);
+        var common = store.GetTimers();
+        Check(common.Minutes == 20, "Default timer");
+        common.Minutes = 33;
+        store.SetTimers(common, Admin);
+        Reject<InvalidOperationException>(() => store.SetTimers(common, Admin));
+        Reject<InvalidDataException>(() => store.SetTimers(new TimerSettings { Minutes = 481 }, Admin));
+        store = new ServerStore(root);
+        var effective = store.GetPolicy(inherited.ClientId, inherited.ClientToken);
+        Check(effective.PolicyJson.Contains("\"timerLimitMinutes\":33") && effective.Revision == ServerStore.PolicyRevision(effective.PolicyJson), "Inherited timer delivery");
+        Check(store.GetPolicyForAdmin(inherited.ClientId).PolicyJson == originalPolicy.PolicyJson, "Inheritance modified profile");
+        Check(store.GetPolicy(agent.ClientId, agent.ClientToken).Revision == policy.Revision, "Global timer replaced override");
         var state = Path.Combine(root, "state");
         Directory.CreateDirectory(state);
         var queue = Path.Combine(state, "usage-sync-abcd.json");

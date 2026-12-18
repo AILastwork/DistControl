@@ -239,6 +239,13 @@ namespace DistControl.Server
                 WriteJson(response, 200, new { deleted = deleted });
                 return;
             }
+            if (parts.Length == 4 && parts[3] == "timers")
+            {
+                if (method == "GET") WriteJson(response, 200, store.GetTimers());
+                else if (method == "PUT") WriteJson(response, 200, store.SetTimers(ReadJson<TimerSettings>(request), request.AuthenticatedUser));
+                else WriteError(response, 405, "Метод не поддерживается.");
+                return;
+            }
             if (parts.Length == 4 && parts[3] == "hubs")
             {
                 if (method == "GET") WriteJson(response, 200, store.GetHubConfiguration());

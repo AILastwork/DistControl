@@ -6,6 +6,7 @@ namespace DistControl.Server
     public sealed class ServerData
     {
         public int SchemaVersion = 4;
+        public TimerSettings Timers = new TimerSettings();
         public List<ClientRecord> Clients = new List<ClientRecord>();
         public List<PendingEnrollmentRecord> PendingEnrollments = new List<PendingEnrollmentRecord>();
         public List<SessionEvent> SessionEvents = new List<SessionEvent>();
@@ -249,8 +250,16 @@ namespace DistControl.Server
         public string Actor = "";
     }
 
+    public sealed class TimerSettings
+    {
+        public int Minutes = 20;
+        public string Revision = "default";
+    }
+
     public sealed class ClientSummary
     {
+        public int TimerMinutes = 20;
+        public bool InheritedTimer = true;
         public string InstallationId = "";
         public string ProfileSid = "";
         public string Id = "";

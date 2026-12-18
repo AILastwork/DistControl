@@ -14,6 +14,7 @@ namespace DistControl.Server
         private readonly string path;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
         private string generation;
+        private string savedTimer;
         private Dictionary<string, string[]> committed;
 
         public StateRepository(string directory)
@@ -63,6 +64,8 @@ namespace DistControl.Server
                     throw new InvalidDataException("Unsupported or damaged DistControl.db.");
                 generation = db.Scalar("SELECT generation FROM state");
                 committed = Read(db);
+                if (db.Scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='timer_settings'") == "1")
+                    savedTimer = db.Query("SELECT payload FROM timer_settings WHERE id=1").Single();
                 if (committed.ContainsKey("SessionEvents") != (version == "2"))
                     throw new InvalidDataException("Inconsistent database schema version.");
                 var result = Restore();
@@ -179,6 +182,7 @@ namespace DistControl.Server
         public ServerData Restore()
         {
             return new ServerData {
+                Timers = savedTimer == null ? new TimerSettings() : json.Deserialize<TimerSettings>(savedTimer),
                 Clients = committed["Clients"].Select(json.Deserialize<ClientRecord>).ToList(),
                 PendingEnrollments = committed["PendingEnrollments"].Select(json.Deserialize<PendingEnrollmentRecord>).ToList(),
                 SessionEvents = committed.ContainsKey("SessionEvents")
@@ -224,8 +228,15 @@ namespace DistControl.Server
                     if (previous.Length != pair.Value.Length)
                         db.Execute("UPDATE collections SET size=? WHERE name=?", pair.Value.Length.ToString(), pair.Key);
                 }
+                string timer = json.Serialize(value.Timers);
+                if (timer != savedTimer && value.Timers.Revision != "default")
+                {
+                    db.Execute("CREATE TABLE IF NOT EXISTS timer_settings(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)");
+                    db.Execute("INSERT OR REPLACE INTO timer_settings VALUES(1,?)", timer);
+                }
                 db.Execute("UPDATE state SET generation=?", revision);
                 db.Execute("COMMIT");
+                savedTimer = timer;
                 committed = next;
                 generation = revision;
                 TrackHistory(value);

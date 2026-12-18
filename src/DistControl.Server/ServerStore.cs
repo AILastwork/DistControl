@@ -264,12 +264,46 @@ namespace DistControl.Server
             }
         }
 
+        public TimerSettings GetTimers()
+        {
+            lock (sync) return new TimerSettings { Minutes = data.Timers.Minutes, Revision = data.Timers.Revision };
+        }
+
+        public TimerSettings SetTimers(TimerSettings input, string actor)
+        {
+            lock (sync)
+            {
+                if (input == null || input.Minutes < 1 || input.Minutes > 480)
+                    throw new InvalidDataException("Допустимо от 1 до 480 минут.");
+                if (input.Revision != data.Timers.Revision)
+                    throw new InvalidOperationException("Лимит изменён. Прочитайте настройку повторно.");
+                if (input.Minutes == data.Timers.Minutes) return GetTimers();
+                int before = data.Timers.Minutes;
+                data.Timers = new TimerSettings { Minutes = input.Minutes, Revision = Guid.NewGuid().ToString("N") };
+                AddAudit(actor, "TIMER_CHANGED", "GLOBAL", before + " -> " + input.Minutes);
+                SaveLocked();
+                return GetTimers();
+            }
+        }
+
+        private PolicyResponse EffectivePolicy(ClientRecord client)
+        {
+            var policy = new PolicyResponse { PolicyJson = client.PolicyJson, Revision = client.PolicyRevision };
+            if (data.Timers.Revision == "default") return policy;
+            var map = json.Deserialize<Dictionary<string, object>>(client.PolicyJson);
+            if (map.ContainsKey("timerLimitMinutes")) return policy;
+            map["timerLimitMinutes"] = data.Timers.Minutes;
+            policy.PolicyJson = json.Serialize(map);
+            policy.Revision = PolicyRevision(policy.PolicyJson);
+            return policy;
+        }
+
         public PolicyResponse GetPolicy(string clientId, string token)
         {
             lock (sync)
             {
                 ClientRecord client = RequireClientLocked(clientId, token);
-                return new PolicyResponse { Revision = client.PolicyRevision, PolicyJson = client.PolicyJson };
+                return EffectivePolicy(client);
             }
         }
 
@@ -303,7 +337,12 @@ namespace DistControl.Server
                     throw new InvalidOperationException(
                         "Обнаружено массовое расширение доступа: было " + oldAccessCount +
                         ", станет " + newAccessCount + ". Повторите действие в новой версии админки и подтвердите изменение.");
+                int? previousLimit = ProfileMinutes(client);
                 client.PolicyJson = request.PolicyJson;
+                if (previousLimit != ProfileMinutes(client))
+                    AddAudit(request.Actor, "PROFILE_TIMER_CHANGED", client.Id,
+                        client.MachineName + " " + client.ProfileSid + " " + (previousLimit.HasValue ? previousLimit.ToString() : "inherit") +
+                        " -> " + (ProfileMinutes(client).HasValue ? ProfileMinutes(client).ToString() : "inherit"));
                 client.PolicyRevision = PolicyRevision(request.PolicyJson);
                 AddAudit(request.Actor, "POLICY_UPDATED", client.Id,
                     "revision=" + client.PolicyRevision + "; accessBefore=" + oldAccessCount +
@@ -437,7 +476,9 @@ namespace DistControl.Server
                         AgentVersion = c.AgentVersion,
                         LastSeenUtc = c.LastSeenUtc,
                         LastIpAddress = c.LastIpAddress,
-                        PolicyRevision = c.PolicyRevision,
+                        PolicyRevision = EffectivePolicy(c).Revision,
+                        TimerMinutes = ProfileMinutes(c) ?? data.Timers.Minutes,
+                        InheritedTimer = !ProfileMinutes(c).HasValue,
                         AppliedPolicyRevision = c.AppliedPolicyRevision,
                         DesiredVersion = c.DesiredVersion,
                         UpdateStatus = c.UpdateStatus,
@@ -767,6 +808,13 @@ namespace DistControl.Server
                 throw new InvalidDataException("Лимит таймера должен быть целым числом от 1 до 480 минут.");
             if (!map.ContainsKey("userAssignments") || !map.ContainsKey("vpnProfiles"))
                 throw new InvalidDataException("В allow.json отсутствуют userAssignments или vpnProfiles.");
+        }
+
+        private int? ProfileMinutes(ClientRecord client)
+        {
+            object minutes;
+            var policy = json.Deserialize<Dictionary<string, object>>(client.PolicyJson);
+            return policy.TryGetValue("timerLimitMinutes", out minutes) ? minutes as int? : null;
         }
 
         private int PolicyAccessCount(string text)
