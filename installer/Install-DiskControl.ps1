@@ -1270,6 +1270,67 @@ function Set-DkClientFilesAcl {
     )
 }
 
+function Read-HubInventoryMessage([string]$Command) {
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $ServiceName, 'InOut', 'Asynchronous')
+    try {
+        $pipe.Connect(1500)
+        $pipe.ReadMode = 'Message'
+        $bytes = [Text.Encoding]::UTF8.GetBytes($Command)
+        if (!$pipe.WriteAsync($bytes,0,$bytes.Length).Wait(1500)) { throw 'USB query timeout' }
+        $buffer = New-Object byte[] 1048576
+        $task = $pipe.ReadAsync($buffer,0,$buffer.Length)
+        if (!$task.Wait(3000) -or !$pipe.IsMessageComplete) { throw 'Incomplete USB inventory' }
+        return [Text.Encoding]::UTF8.GetString($buffer,0,$task.Result).Trim([char]0)
+    } finally { $pipe.Dispose() }
+}
+
+function Update-LegacyHubBindings {
+    $raw = [IO.File]::ReadAllText($PolicyPath)
+    $policy = ConvertFrom-Json -InputObject $raw
+    $rules = @($policy.userAssignments | Where-Object {
+        $_.users -contains $ServiceAccount -and @($_.users).Count -eq 1 -and !$_.groups
+    } | ForEach-Object { $_.allowedDevices } | Where-Object {
+        $_.endpoint -and !$_.hubIp -and !$_.serial -and $_.nickname -and $_.product
+    })
+    if (!$rules.Count) { return }
+    $list = Read-HubInventoryMessage LIST
+    $devices = [regex]::Matches($list,'(?m)^\s*-->\s+(.+?)\s+\(([\w-]+)\.(\d+)\)')
+    $changed = 0
+    $addresses = @{}
+    foreach ($rule in $rules) {
+        if ($rule.endpoint -notmatch '^([\w-]+)\.(\d+)$') { continue }
+        $hub = $Matches[1]
+        $port = $Matches[2]
+        # Only the observed duplicated suffix is a known legacy alias.
+        $hits = @($devices | Where-Object {
+            $_.Groups[3].Value -eq $port -and
+            ($_.Groups[2].Value -eq $hub -or
+             ($hub -match '-Gr-01$' -and $_.Groups[2].Value -eq "$hub-Gr-01"))
+        })
+        if ($hits.Count -ne 1 -or $hits[0].Groups[1].Value -ne $rule.nickname) { continue }
+        $name = $hits[0].Groups[2].Value
+        $endpoint = "$name.$port"
+        $info = Read-HubInventoryMessage "DEVICE INFO,$endpoint"
+        if ($info -notmatch '(?m)^PRODUCT:\s*([^\r\n]+)' -or $Matches[1].Trim() -ne $rule.product) { continue }
+        if (!$addresses.ContainsKey($name)) {
+            $server = Read-HubInventoryMessage "SERVER INFO,$name"
+            if ($server -notmatch '(?m)^ADDRESS:\s*(\d+\.\d+\.\d+\.\d+)\b') { continue }
+            $addresses[$name] = ([ipaddress]$Matches[1]).IPAddressToString
+        }
+        $rule.endpoint = $endpoint
+        $rule | Add-Member NoteProperty hubIp $addresses[$name] -Force
+        $changed++
+    }
+    Write-Step "Legacy hub bindings migrated: $changed of $($rules.Count)"
+    if (!$changed) { return }
+    $tmp = "$PolicyPath.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::WriteAllText($tmp, (ConvertTo-Json -InputObject $policy -Depth 100), $script:Utf8NoBomEncoding)
+        if ([IO.File]::ReadAllText($PolicyPath) -cne $raw) { throw 'Policy changed during migration' }
+        [IO.File]::Replace($tmp,$PolicyPath,"$PolicyPath.$([guid]::NewGuid()).before-hubs")
+    } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+
 function Initialize-CentralAgentConfig {
     $existing = $null
     if (Test-Path -LiteralPath $AgentConfigPath) {
@@ -1305,6 +1366,7 @@ function Initialize-CentralAgentConfig {
         PollSeconds = 30
         AutoUpdate = $true
         AppliedHubRevision = $appliedHubRevision
+        LastAppliedPolicyRevision = if ($existing -and $existing.ServerUrl -eq $serverUrl) { [string]$existing.LastAppliedPolicyRevision } else { "" }
         HubStatus = $hubStatus
     }
     if (-not $DryRun) {
@@ -1527,9 +1589,6 @@ function Register-MachineInstallContext {
 
 function Get-DkClientSystemService {
     $service = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'" -ErrorAction Stop
-    if ($service -and $service.StartName -notin @('LocalSystem', 'NT AUTHORITY\SYSTEM')) {
-        throw 'DC-PROFILE: существующая служба dkclient работает от другой учётной записи. Установка остановлена. Согласуйте переход на LocalSystem с администратором.'
-    }
     return $service
 }
 
@@ -1541,7 +1600,7 @@ function Install-SharedDkClientRuntime {
         $service.PathName.StartsWith('"' + $sharedExe + '"', [StringComparison]::OrdinalIgnoreCase) -and
         (Test-Path -LiteralPath $sharedExe) -and (Test-Path -LiteralPath $sharedIni)
     if ($reuse) {
-        Write-Step 'Reuse the shared dkclient service; other user installations are unchanged'
+        Write-Step "Reuse the shared dkclient service; preserve account $($service.StartName)"
         if (-not $NoStartService) { Try-StartService $ServiceName }
         return
     }
@@ -1567,7 +1626,7 @@ function Install-SharedDkClientRuntime {
         }
     }
     Set-DistKontrolHubRoutes $sharedIni
-    Register-DkClientSystemService
+    Register-DkClientSystemService -PreserveExisting:([bool]$service)
 }
 
 function Migrate-LegacyClientAgent {
@@ -1792,14 +1851,21 @@ function Remove-DkClientInteractiveTask {
 }
 
 function Register-DkClientSystemService {
+    param([switch]$PreserveExisting)
     $exePath = Join-Path $SharedRuntimeDirectory "dkcl64.exe"
     Remove-DkClientStartup
-    Remove-ExistingService $ServiceName
     Stop-InstalledDkClientProcess
     Remove-DkClientInteractiveTask
     $binPath = "`"$exePath`" -n --config=`"$(Join-Path $SharedRuntimeDirectory 'dkcl.ini')`""
-    Write-Step "Create service $ServiceName as LocalSystem (no user password)"
-    if ($DryRun) {
+    if ($PreserveExisting) {
+        Write-Step "Update service $ServiceName binary path without changing its logon account"
+        if (-not $DryRun) {
+            $service = Get-DkClientSystemService
+            $change = Invoke-CimMethod -InputObject $service -MethodName Change -Arguments @{ PathName = $binPath } -ErrorAction Stop
+            if ($change.ReturnValue -ne 0) { throw "Cannot update dkclient binary path: $($change.ReturnValue)" }
+        }
+    }
+    elseif ($DryRun) {
         Write-Step "DRY-RUN: New-Service -Name $ServiceName -BinaryPathName $binPath -StartupType Automatic"
     }
     else {
@@ -1942,6 +2008,10 @@ if (-not $DryRun -and (Test-Path -LiteralPath $InstallerDir)) {
 Remove-LegacyDiagnostics
 Initialize-Policy
 Set-PolicyUsageStatePath
+if (!$DryRun -and !$NoStartService) {
+    try { Update-LegacyHubBindings }
+    catch { Write-InstallWarning "Legacy hub bindings not migrated: $($_.Exception.Message)" }
+}
 Write-Step "VPN profiles are managed in Windows and assigned to tokens in DistControl Admin; installer does not create or update VPN connections"
 Initialize-UsageState
 Set-DirectoryAcl

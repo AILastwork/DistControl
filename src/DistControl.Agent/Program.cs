@@ -638,17 +638,25 @@ namespace DistControl.Agent
             start.CreateNoWindow = true;
             start.RedirectStandardOutput = true;
             start.RedirectStandardError = true;
+            RunRouteCommand(start, 30000);
+        }
+
+        private static void RunRouteCommand(ProcessStartInfo start, int timeoutMilliseconds)
+        {
             using (Process process = Process.Start(start))
             {
-                string output = process.StandardOutput.ReadToEnd();
-                string error = process.StandardError.ReadToEnd();
-                if (!process.WaitForExit(60000))
+                var output = process.StandardOutput.ReadToEndAsync();
+                var error = process.StandardError.ReadToEndAsync();
+                var clock = Stopwatch.StartNew();
+                if (!process.WaitForExit(timeoutMilliseconds) ||
+                    !System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { output, error },
+                        Math.Max(0, timeoutMilliseconds - (int)clock.ElapsedMilliseconds)))
                 {
                     try { process.Kill(); } catch { }
                     throw new System.TimeoutException("Настройка маршрутов USB-серверов не завершилась за 60 секунд.");
                 }
                 if (process.ExitCode != 0)
-                    throw new InvalidOperationException(String.IsNullOrWhiteSpace(error) ? output : error);
+                    throw new InvalidOperationException(String.IsNullOrWhiteSpace(error.Result) ? output.Result : error.Result);
             }
         }
 
