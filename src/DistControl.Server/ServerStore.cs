@@ -220,6 +220,19 @@ namespace DistControl.Server
             }
         }
 
+        public string ServerProof(string id, string nonce)
+        {
+            Guid challenge;
+            if (!Guid.TryParseExact(nonce, "N", out challenge)) throw new InvalidDataException("Invalid nonce");
+            lock (sync)
+            {
+                ClientRecord client = FindClientLocked(id);
+                if (client == null || String.IsNullOrEmpty(client.TokenHash)) throw new UnauthorizedAccessException();
+                using (var mac = new HMACSHA256(Encoding.UTF8.GetBytes(client.TokenHash)))
+                    return Convert.ToBase64String(mac.ComputeHash(Encoding.UTF8.GetBytes("DistControl/server/" + nonce)));
+            }
+        }
+
         public ClientRecord AuthenticateClient(string clientId, string token)
         {
             lock (sync)

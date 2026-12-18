@@ -115,6 +115,12 @@ namespace DistControl.Server
                     WriteJson(response, 200, new { status = "ok", utc = DateTime.UtcNow.ToString("o") });
                     return;
                 }
+                if (path == "/api/v1/server-proof" && method == "POST")
+                {
+                    var check = ReadJson<Dictionary<string, string>>(request);
+                    WriteJson(response, 200, new { proof = store.ServerProof(check["id"], check["nonce"]) });
+                    return;
+                }
                 if (path == "/api/v1/enroll" && method == "POST")
                 {
                     WriteJson(response, 200, store.Enroll(ReadJson<EnrollRequest>(request), request.RemoteAddress));

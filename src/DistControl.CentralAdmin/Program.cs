@@ -295,8 +295,6 @@ namespace DistControl.CentralAdmin
             legacySettingsPath = Path.Combine(localAppData, "DistControl", "central-admin.json");
             BuildUi();
             LoadSettings();
-            string managedServer = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL", EnvironmentVariableTarget.Machine);
-            if (!String.IsNullOrWhiteSpace(managedServer)) serverText.Text = managedServer.Trim();
             updateStatusTimer.Interval = 3000;
             updateStatusTimer.Tick += async delegate
             {
@@ -320,7 +318,7 @@ namespace DistControl.CentralAdmin
             TableLayoutPanel connection = new TableLayoutPanel();
             connection.Dock = DockStyle.Fill;
             connection.Padding = new Padding(8, 7, 8, 5);
-            connection.ColumnCount = 4;
+            connection.ColumnCount = 5;
             connection.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             connection.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
             connection.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -338,6 +336,10 @@ namespace DistControl.CentralAdmin
             connectButton.Dock = DockStyle.Fill;
             connectButton.Click += async delegate { await ConnectAsync(); };
             connection.Controls.Add(connectButton, 3, 0);
+            connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
+            Button publish = new Button { Text = "Адрес в DFS…", Dock = DockStyle.Fill };
+            publish.Click += async delegate { await PublishAddressAsync(); };
+            connection.Controls.Add(publish, 4, 0);
             root.Controls.Add(connection, 0, 0);
 
             operationPanel.Dock = DockStyle.Fill;
@@ -585,6 +587,48 @@ namespace DistControl.CentralAdmin
             page.Controls.Add(auditGrid);
             page.Controls.Add(tools);
             return page;
+        }
+
+        private const string AddressFile = @"\\dfs\fs\IT\soft\DistKontrol\ServerConfig\server-url.txt";
+
+        private static string NormalizeAddress(string value)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out uri) ||
+                (uri.Scheme != "http" && uri.Scheme != "https") || uri.IsLoopback ||
+                uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
+                uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                throw new InvalidDataException("Требуется сетевой адрес сервера, например http://server:8765.");
+            return uri.GetLeftPart(UriPartial.Authority);
+        }
+
+        private async Task PublishAddressAsync()
+        {
+            try
+            {
+                string address = NormalizeAddress(serverText.Text);
+                if (MessageBox.Show(this, "Переключить зарегистрированные агенты на " + address +
+                    "?\r\n" + AddressFile, "Публикация адреса в DFS", MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                SetBusy(true, "Проверка сервера и запись адреса в DFS…");
+                await Task.Run(delegate
+                {
+                    CentralApi target = new CentralApi { ServerUrl = address };
+                    if (target.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null) == null)
+                        throw new InvalidDataException("Сервер не вернул список компьютеров.");
+                    string temp = AddressFile + "." + Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        File.WriteAllText(temp, address, new UTF8Encoding(false));
+                        if (File.Exists(AddressFile)) File.Replace(temp, AddressFile, null);
+                        else File.Move(temp, AddressFile);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                });
+                SetOperationResult("Адрес опубликован в DFS. Агенты проверят регистрацию при опросе.");
+            }
+            catch (Exception error) { ShowError(error); }
+            finally { SetBusy(false, null); }
         }
 
         private async Task ConnectAsync()

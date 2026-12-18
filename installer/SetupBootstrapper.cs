@@ -1333,8 +1333,6 @@ internal static class SetupBootstrapper
 
     private static string DefaultServerUrlValue()
     {
-        string managed = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL", EnvironmentVariableTarget.Machine);
-        if (!String.IsNullOrWhiteSpace(managed)) return managed.Trim();
         string configuredUrl = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL");
         return string.IsNullOrWhiteSpace(configuredUrl)
             ? SetupDefaults.ServerUrl

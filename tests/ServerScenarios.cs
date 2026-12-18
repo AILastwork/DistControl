@@ -78,6 +78,15 @@ internal static class ServerScenarios
 
     private static void Policies(ServerStore store, EnrollResponse a, EnrollResponse b)
     {
+        string nonce = Guid.NewGuid().ToString("N");
+        using (var mac = new System.Security.Cryptography.HMACSHA256(System.Text.Encoding.UTF8.GetBytes(ServerStore.Hash(a.ClientToken))))
+        {
+            string proof = Convert.ToBase64String(mac.ComputeHash(System.Text.Encoding.UTF8.GetBytes("DistControl/server/" + nonce)));
+            Check(store.ServerProof(a.ClientId, nonce) == proof, "Invalid migration proof");
+            Check(store.ServerProof(b.ClientId, nonce) != proof, "Proof accepted for peer");
+            Check(store.ServerProof(a.ClientId, Guid.NewGuid().ToString("N")) != proof, "Reused proof");
+        }
+        Reject<UnauthorizedAccessException>(() => store.ServerProof("missing", nonce));
         var before = store.GetPolicy(a.ClientId, a.ClientToken);
         var peer = store.GetPolicy(b.ClientId, b.ClientToken);
         Reject<UnauthorizedAccessException>(() => store.GetPolicy(b.ClientId, a.ClientToken));

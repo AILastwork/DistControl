@@ -144,7 +144,7 @@ namespace DistControl.Agent
     internal sealed class AgentWorker
     {
         private readonly string configPath;
-        private string activeServerUrl;
+        private System.Threading.Tasks.Task<string> addressRead;
         private readonly string logPath;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
         private AgentConfig config;
@@ -174,22 +174,64 @@ namespace DistControl.Agent
             ReadUpdateResult();
         }
 
+        private const string AddressFile = @"\\dfs\fs\IT\soft\DistKontrol\ServerConfig\server-url.txt";
+
+        private static string NormalizeAddress(string value)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out uri) ||
+                (uri.Scheme != "http" && uri.Scheme != "https") || uri.IsLoopback ||
+                uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
+                uri.Query.Length != 0 || uri.Fragment.Length != 0)
+                throw new InvalidDataException("Требуется сетевой адрес сервера, например http://server:8765.");
+            return uri.GetLeftPart(UriPartial.Authority);
+        }
+
+        private void CheckPublishedAddress()
+        {
+            if (String.IsNullOrEmpty(token) || String.IsNullOrEmpty(config.ClientId)) return;
+            if (addressRead != null && !addressRead.IsCompleted) return;
+            try
+            {
+                if (addressRead == null) return;
+                string address = addressRead.Result;
+                if (address == null || String.Equals(address, config.ServerUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) return;
+                if (config.ServerUrl.StartsWith("https:", StringComparison.OrdinalIgnoreCase) && address.StartsWith("http:"))
+                    throw new InvalidDataException("Переход с HTTPS на HTTP запрещён.");
+                string previous = config.ServerUrl;
+                config.ServerUrl = address;
+                try
+                {
+                    string nonce = Guid.NewGuid().ToString("N");
+                    var reply = SendJson<Dictionary<string, string>>("POST", "/api/v1/server-proof",
+                        new { id = config.ClientId, nonce = nonce }, false);
+                    using (var mac = new HMACSHA256(Encoding.UTF8.GetBytes(Sha256(token))))
+                    {
+                        string expected = Convert.ToBase64String(mac.ComputeHash(Encoding.UTF8.GetBytes("DistControl/server/" + nonce)));
+                        if (reply["proof"] != expected) throw new InvalidDataException("Сервер не подтвердил регистрацию.");
+                    }
+                    SaveConfig();
+                }
+                catch { config.ServerUrl = previous; throw; }
+                Log("Сохранён адрес сервера из DFS: " + address);
+            }
+            catch (Exception error) { Log("Адрес из DFS не применён: " + error.GetBaseException().Message); }
+            finally
+            {
+                addressRead = System.Threading.Tasks.Task.Run(delegate
+                {
+                    if (!File.Exists(AddressFile)) return (string)null;
+                    if (new FileInfo(AddressFile).Length > 2048) throw new InvalidDataException("Слишком длинный адрес DFS.");
+                    return NormalizeAddress(File.ReadAllText(AddressFile));
+                });
+            }
+        }
+
         public void RunOnce()
         {
             if (config == null) Initialize();
-            string managed = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL", EnvironmentVariableTarget.Machine);
-            activeServerUrl = String.IsNullOrWhiteSpace(managed) ? config.ServerUrl : managed.Trim();
-            Uri endpoint;
-            if (!String.IsNullOrWhiteSpace(managed) &&
-                (!Uri.TryCreate(activeServerUrl, UriKind.Absolute, out endpoint) ||
-                 (endpoint.Scheme != "http" && endpoint.Scheme != "https") ||
-                 endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
-                 endpoint.AbsolutePath != "/" || endpoint.IsLoopback))
-            {
-                Log("Некорректный адрес сервера в системной переменной DISTCONTROL_SERVER_URL.");
-                return;
-            }
-            if (String.IsNullOrWhiteSpace(activeServerUrl))
+            CheckPublishedAddress();
+            if (String.IsNullOrWhiteSpace(config.ServerUrl))
             {
                 if (!missingServerWasLogged)
                 {
@@ -213,7 +255,7 @@ namespace DistControl.Agent
             }
             catch (Exception error)
             {
-                if (String.IsNullOrWhiteSpace(managed) && IsUnauthorized(error) && !String.IsNullOrWhiteSpace(config.ClientId))
+                if (IsUnauthorized(error) && !String.IsNullOrWhiteSpace(config.ClientId))
                 {
                     ResetEnrollment();
                     lastError = "Регистрация компьютера отозвана на сервере. Агент отправит новую заявку.";
@@ -841,10 +883,11 @@ namespace DistControl.Agent
 
         private HttpWebRequest CreateRequest(string method, string path, bool authenticated)
         {
-            string address = activeServerUrl ?? config.ServerUrl;
+            string address = config.ServerUrl;
             Uri baseUri = new Uri(address.EndsWith("/") ? address : address + "/");
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(new Uri(baseUri, path.TrimStart('/')));
             request.Method = method;
+            if (path == "/api/v1/server-proof") request.AllowAutoRedirect = false;
             request.Timeout = 20000;
             request.ReadWriteTimeout = 60000;
             request.KeepAlive = false;
