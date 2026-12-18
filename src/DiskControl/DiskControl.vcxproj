@@ -109,6 +109,7 @@
     <ClInclude Include="AuditLogger.h" />
     <ClInclude Include="DeviceAccessService.h" />
     <ClInclude Include="DeviceParser.h" />
+    <ClInclude Include="UseCommand.h" />
     <ClInclude Include="IpcClient.h" />
     <ClInclude Include="MainWindow.h" />
     <ClInclude Include="PolicyManager.h" />

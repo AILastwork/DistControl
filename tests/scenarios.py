@@ -126,9 +126,9 @@ case(46, "failedStart", dict(before="v1", target="v2", fail="startup"),
 for role in ["server", "console"]:
     case(47, role, dict(role=role), components=[role], started=True, clientServices=0)
 for agent in [True, False]:
-    for mode in ["SYSTEM", "personal"]:
-        case(47, mode+str(agent), dict(role="client", agent=agent, mode=mode),
-             started=True, mode=mode, agentServices=int(agent), serverServices=0)
+    case(47, "system"+str(agent), dict(role="client", agent=agent),
+         started=True, mode="LocalSystem", agentServices=int(agent), serverServices=0,
+         accountChoice=False, passwordPrompts=0)
 case(48, "gpo", dict(actions=["installA", "installB", "installB", "removeB", "removeA"]),
      profileCounts=[1,2,2,1,0], runtime=[True, True, True, True, False], survivingA=True)
 case(49, "refresh", dict(rows=200, polls=3, selected="pc91", widths=[90, 110], order=[1, 0], search="pc9"),
@@ -150,10 +150,10 @@ case(56, "upgrade", dict(previous="0.8.23"), rightsDelta=0, vpnChanged=False, re
      timerResets=0, lostEvents=0)
 case(57, "lock", dict(lock="agent", actions=["cancel", "release", "retry"]),
      code="DC-LOCK", elapsedVisible=True, changesBeforeRetry=0, retry=True)
-case(58, "profile", dict(existing="A", requested="personal"),
-     code="DC-PROFILE", passwordPrompts=0, systemOffered=True, deleted=[])
-case(59, "errors", dict(failures=["password", "serviceLogon", "serviceStart"]),
-     reasons=["password", "serviceLogon", "serviceStart"], logsOpened=3, recoveryActions=3, leakedSecrets=0)
+case(58, "profile", dict(existing="A", mode="personal", install="B"),
+     code="DC-PROFILE", passwordPrompts=0, changes=0, deleted=[])
+case(59, "errors", dict(failures=["accessDenied", "profileConflict", "serviceStart"]),
+     reasons=["accessDenied", "profileConflict", "serviceStart"], logsOpened=3, recoveryActions=3, leakedSecrets=0)
 case(60, "silent", dict(gpo=True, failures=["conflict", "server", "dfs"]),
      dialogs=0, reasons=["conflict", "server", "dfs"], conflictSuccess=False)
 case(61, "uac", dict(existing="A", selected="B", elevated="C", installs=2, active="A"),
@@ -170,3 +170,16 @@ case(65, "remove", dict(profiles=["A", "B"], actions=["editB", "updateB", "remov
      profiles=["A"], changedA=[], runtime=True, duplicates=0)
 case(66, "orphan", dict(profileDeleted=True, cleanup=False),
      classification="orphan", deleted=[], serviceChanges=0)
+
+for account, identity in [("domain", "OSNOVA\\a.nikitin"), ("local", "a.nikitin")]:
+    case(67, account, dict(identity=identity, endpoint="hub.1"),
+         use=["USE,hub.1,a.nikitin\\"], confirmed=True)
+for reply in ["FAILED", "timeout"]:
+    for state in ["YOU", "NO ONE", "OTHER"]:
+        case(68, reply+"-"+state.replace(" ", ""), dict(reply=reply, state=state),
+             operations=["USE", "DEVICE INFO"], confirmed=state == "YOU")
+for number, version in [(69, "5.5.4"), (70, "5.8.7")]:
+    for agent in [True, False]:
+        case(number, "agent"+str(agent), dict(version=version, agent=agent, login="A"),
+             version=version, mode="LocalSystem", agent=agent, passwordPrompts=0,
+             accountChoice=False, originalClientOwner="A", confirmed=True, released=True)

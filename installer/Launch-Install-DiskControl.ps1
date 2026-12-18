@@ -61,7 +61,11 @@ if ([string]::IsNullOrWhiteSpace($UserDesktopDir)) {
     $UserDesktopDir = Join-Path $TargetProfileDir "Desktop"
 }
 
+$mode = $env:DISTCONTROL_DKCLIENT_MODE
+if ([string]::IsNullOrWhiteSpace($mode)) { $mode = 'SystemService' }
+if ($mode -notin 'SystemService','SystemServiceLocal') { throw 'Only LocalSystem is supported for dkclient.' }
 $installParams = @{
+    DkClientMode = $mode
     SkipBuild = $true
     ServiceAccount = $ServiceAccount
     TargetUserSid = $TargetUserSid
@@ -74,6 +78,7 @@ $installParams = @{
 }
 $installArgs = @(
     "-SkipBuild",
+    "-DkClientMode", $mode,
     "-ServiceAccount", (Quote-Argument $ServiceAccount),
     "-TargetUserSid", (Quote-Argument $TargetUserSid),
     "-TargetProfileDir", (Quote-Argument $TargetProfileDir),

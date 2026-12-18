@@ -4,7 +4,7 @@ from acceptance import CASES, catalog, key, verify
 
 class TestRunner(unittest.TestCase):
     def test_catalog(self):
-        self.assertEqual(len(catalog()), 66)
+        self.assertEqual(len(catalog()), 70)
 
     def test_reject_changed_observations(self):
         for c in CASES:

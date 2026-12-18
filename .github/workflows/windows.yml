@@ -22,7 +22,9 @@ jobs:
         run: |
           .\Analyze-DiskControl.Tests.ps1
           .\tools\Test-InstallerChecks.ps1
-          try { .\tests\SetupChecks.ps1 } catch { Write-Host "::error::$($_.Exception.Message)"
+          try { .\tests\SetupChecks.ps1 }
+          catch {
+            Write-Host "::error::$($_.Exception.Message)"
             throw
           }
 
@@ -36,12 +38,12 @@ jobs:
             Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
             throw
           }
-      - name: Validate acceptance runner and observe T004 and T033
+      - name: Validate acceptance runner and observe registrations, hubs and D07
         run: |
           python tests/test_acceptance.py
           if ($LASTEXITCODE) { throw 'Test runner self-check failed' }
           .\tests\Observe.ps1 -Build $env:GITHUB_SHA
-          python tests/acceptance.py --only T004 T033 --build $env:GITHUB_SHA --observations build/observations.jsonl --report build/observed.json
+          python tests/acceptance.py --only T004 T033 T067 T068 --build $env:GITHUB_SHA --observations build/observations.jsonl --report build/observed.json
       - uses: actions/upload-artifact@v4
         with:
           name: scenario-results

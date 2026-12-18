@@ -165,8 +165,7 @@ function Build-SetupExe {
         /reference:System.IO.Compression.FileSystem.dll `
         $SetupSourcePath `
         $SetupDefaultsSourcePath `
-        (Join-Path $Root "src\Shared\VersionFooter.cs") `
-        (Join-Path $PSScriptRoot "CredentialCheck.cs")
+        (Join-Path $Root "src\Shared\VersionFooter.cs")
 
     if ($LASTEXITCODE -ne 0) {
         throw "Setup bootstrapper build failed."
@@ -288,7 +287,6 @@ foreach ($relative in @(
     "installer\Launch-Install-DiskControl.ps1",
     "installer\Launch-Uninstall-DiskControl.ps1",
     "installer\Sign-DiskControl.ps1",
-    "installer\CredentialCheck.cs",
     "DistControl-guide.html",
     "dkcl64.exe",
     "dkcl.ini",

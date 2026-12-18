@@ -55,3 +55,40 @@ try {
 } finally {
     if (Test-Path $root) { [IO.Directory]::Delete($root,$true) }
 }
+
+# D07 uses the production PowerShell command builder with an isolated pipe double.
+& {
+    $text = [IO.File]::ReadAllText((Resolve-Path "$PSScriptRoot\..\DiskControl.ps1").Path)
+    $start = $text.IndexOf('# FUNCTIONS START')
+    $end = $text.IndexOf('# SCRIPT ENTRY POINT')
+    if ($start -lt 0 -or $end -le $start) { throw 'Missing PowerShell client functions' }
+    . ([scriptblock]::Create($text.Substring($start,$end-$start)))
+    $sent = [Collections.Generic.List[string]]::new()
+    function Invoke-DkCommand($PipeName,$Command) {
+        $sent.Add($Command)
+        if ($Command.StartsWith('USE,')) {
+            if ($reply -eq 'timeout') { throw 'timeout' }
+            return $reply
+        }
+        if ($Command -cne 'DEVICE INFO,hub.1') { throw 'Unexpected IPC command' }
+        return "IN USE BY: $state"
+    }
+    $reply = 'OK'
+    $state = 'YOU'
+    foreach ($account in 'domain','local') {
+        $name = if ($account -eq 'domain') { 'OSNOVA\a.nikitin' } else { 'a.nikitin' }
+        $sent.Clear()
+        $ok = (Invoke-OwnerUse 'fixture' 'hub.1' $name) -eq 'OK'
+        Save-Observation "T067/$account" @{use=@($sent | Where-Object { $_.StartsWith('USE,') });confirmed=$ok}
+    }
+    foreach ($reply in 'FAILED','timeout') {
+        foreach ($state in 'YOU','NO ONE','OTHER') {
+            $sent.Clear()
+            $ok = $false
+            try { $ok = (Invoke-OwnerUse 'fixture' 'hub.1' 'OSNOVA\a.nikitin') -eq 'OK' }
+            catch { if ($_.Exception.Message -notlike '*DEVICE INFO*') { throw } }
+            $ops = @($sent | ForEach-Object { $_.Split(',')[0] })
+            Save-Observation "T068/$reply-$($state.Replace(' ',''))" @{operations=$ops;confirmed=$ok}
+        }
+    }
+}

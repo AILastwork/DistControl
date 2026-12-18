@@ -74,7 +74,6 @@ $DkClientMode = if ([string]::IsNullOrWhiteSpace($DkClientMode)) { "SystemServic
 if ($DkClientMode -notin @("SystemService", "SystemServiceLocal")) {
     throw "Unknown dkclient mode: $DkClientMode"
 }
-$SystemDkClientMode = $DkClientMode -like 'SystemService*'
 $LocalOnlyMode = $DkClientMode -like '*Local'
 function Write-InstallLogLine([string]$Message) {
     if ([string]::IsNullOrWhiteSpace($script:InstallLogPath)) {
@@ -165,6 +164,7 @@ function Stop-InstallLog {
 }
 
 function Convert-InstallErrorToHuman([string]$Message) {
+    if ($Message -like 'DC-PROFILE:*') { return $Message }
     $lower = if ($Message) { $Message.ToLowerInvariant() } else { "" }
     if ($lower.Contains("administrator") -or
         $lower.Contains("access is denied") -or
@@ -178,10 +178,7 @@ function Convert-InstallErrorToHuman([string]$Message) {
         $lower.Contains("account") -or
         $lower.Contains("service account") -or
         $lower.Contains("неудача входа")) {
-        if ($SystemDkClientMode) {
-            return "Windows не смогла зарегистрировать или запустить службу dkclient под LocalSystem. Проверьте журнал событий Windows, dkcl.ini и наличие dkcl64.exe."
-        }
-        return "Windows не смогла зарегистрировать или запустить службу под указанной учетной записью. Проверьте логин, пароль и право входа в качестве службы."
+        return "Windows не смогла зарегистрировать или запустить службу dkclient под LocalSystem. Проверьте журнал событий Windows, dkcl.ini и наличие dkcl64.exe."
     }
     if ($lower.Contains("dkcl64.exe is still running") -or
         $lower.Contains("conflicting dkcl64.exe")) {
@@ -203,10 +200,7 @@ function Convert-InstallErrorToHuman([string]$Message) {
     if ($lower.Contains("service") -or
         $lower.Contains("start-service") -or
         $lower.Contains("running state")) {
-        if ($SystemDkClientMode) {
-            return "Служба dkclient под LocalSystem не запустилась. Проверьте dkcl.ini, наличие dkcl64.exe и журнал событий Windows."
-        }
-        return "Служба dkclient не запустилась. Проверьте пароль учетной записи службы, dkcl.ini и журнал событий Windows."
+        return "Служба dkclient под LocalSystem не запустилась. Проверьте dkcl.ini, наличие dkcl64.exe и журнал событий Windows."
     }
     if ($lower.Contains("required file") -or
         $lower.Contains("installer input")) {
@@ -359,12 +353,7 @@ function Try-StartService([string]$Name) {
         Write-Step "Service $Name is running"
     }
     catch {
-        $hint = if ($SystemDkClientMode) {
-            "Check dkcl.ini, dkcl64.exe, and Windows Event Viewer."
-        }
-        else {
-            "Check the account password, Log on as a service right, dkcl.ini, and Windows Event Viewer."
-        }
+        $hint = "Check dkcl.ini, dkcl64.exe, and Windows Event Viewer."
         throw ("Service {0} was installed but did not reach Running state: {1}. {2}" -f $Name, $_.Exception.Message, $hint)
     }
 }

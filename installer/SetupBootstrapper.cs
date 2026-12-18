@@ -1706,6 +1706,8 @@ internal static class SetupBootstrapper
     private static string GuessInstallFailureCause(string output)
     {
         string text = output ?? string.Empty;
+        if (ContainsText(text, "DC-PROFILE:"))
+            return "DC-PROFILE: существующая служба dkclient использует другую учётную запись. Согласуйте переход на LocalSystem с администратором.";
         if (ContainsText(text, "Run this installer from an elevated Administrator") ||
             ContainsText(text, "Access is denied") ||
             ContainsText(text, "Отказано в доступе") ||

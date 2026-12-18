@@ -106,6 +106,7 @@
     <ClInclude Include="..\DiskControl\AuditLogger.h" />
     <ClInclude Include="..\DiskControl\DeviceAccessService.h" />
     <ClInclude Include="..\DiskControl\DeviceParser.h" />
+    <ClInclude Include="..\DiskControl\UseCommand.h" />
     <ClInclude Include="..\DiskControl\IpcClient.h" />
     <ClInclude Include="..\DiskControl\MainWindow.h" />
     <ClInclude Include="..\DiskControl\PolicyManager.h" />
