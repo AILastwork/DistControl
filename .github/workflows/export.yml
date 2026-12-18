@@ -1,0 +1,35 @@
+name: Export tested DistControl components
+on:
+  push:
+    branches: [ci/export-090b1]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50292260529
+          github-token: ${{ github.token }}
+          name: DistControl-x64
+          path: inputs
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50292260529
+          github-token: ${{ github.token }}
+          name: Installer-components
+          path: stubs
+      - run: |
+          mkdir output
+          cp inputs/build/x64/Release/DistControl{,.Admin}.exe inputs/build/central/DistControl.{Agent,Updater,CentralAdmin}.exe inputs/dist/DistControl-Server-Setup.exe inputs/dist/DistControl-AdminConsole-*.zip stubs/{DistControl-Setup.stub,Uninstall-DistControl}.exe output/
+          cd output
+          sha256sum * > SHA256SUMS.txt
+          git add .
+          git config user.name github-actions
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          tree=$(git write-tree)
+          rev=$(git commit-tree "$tree:output" -m "DistControl 0.9.0 beta 1 components from run 50292260529")
+          git push origin "$rev:refs/heads/build/0.9.0-beta.1"
