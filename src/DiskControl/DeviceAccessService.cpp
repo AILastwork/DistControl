@@ -3,6 +3,7 @@
 #include "AuditLogger.h"
 #include "DeviceParser.h"
 #include "IpcClient.h"
+#include "UseCommand.h"
 #include "PolicyManager.h"
 #include "UsageStateStore.h"
 #include "UsageStateSync.h"
@@ -31,7 +32,6 @@ constexpr unsigned long kVpnRecoveryCommandTimeoutMs = 5000UL;
 constexpr unsigned long kActiveTokenScanCommandTimeoutMs = 1000UL;
 constexpr ULONGLONG kVpnDeviceRecoveryTimeoutMs = 60ULL * 1000ULL;
 constexpr DWORD kVpnDeviceRecoveryPollMs = 1000;
-constexpr int kVpnUseAttempts = 4;
 
 std::wstring widenAscii(const char* text) {
     if (!text || *text == '\0') {
@@ -243,12 +243,6 @@ bool containsIgnoreCase(const std::wstring& value, const wchar_t* needle) {
         value.c_str(), static_cast<int>(value.size()),
         needle, -1,
         TRUE) >= 0;
-}
-
-bool isTransientUseFailureResponse(const std::wstring& response) {
-    const std::wstring trimmed = trimResponse(response);
-    return startsWithIgnoreCase(trimmed, L"FAILED") ||
-        containsIgnoreCase(trimmed, L"Invalid address");
 }
 
 void throwIfCommandFailed(const std::wstring& response, const char* action) {
@@ -1042,69 +1036,22 @@ std::wstring DeviceAccessService::useDevice(
 
         IpcClient ipc(policy.pipeName());
         std::wstring response;
-        const int maximumAttempts = kVpnUseAttempts;
-        for (int attempt = 1; attempt <= maximumAttempts; ++attempt) {
-            if (attempt > 1) {
-                trace.step(L"Перед повторной командой USE ещё раз проверяем готовность каталога DistKontrolUSB.");
-                verified = waitForDeviceAfterVpn(policy, verified, trace);
-                const DeviceUsageInfo usage =
-                    DeviceParser::parseUsage(verified.inUseBy, PolicyManager::currentUserName());
-                if (DeviceParser::isLocalUsage(usage, UsageStateStore::currentComputerName())) {
-                    response = L"OK";
-                    AuditLogger::logDeviceAction(
-                        L"USE RECOVERY",
-                        verified,
-                        L"OK",
-                        L"The previous USE attempt connected the token despite its failure response.");
-                    trace.step(L"Предыдущая команда USE фактически сработала: токен уже подключён текущим пользователем.");
-                    break;
-                }
-                if (!usage.isFree) {
-                    throw std::runtime_error("The token became occupied while dkclient was recovering after VPN connection.");
-                }
-            }
-
-            AuditLogger::logDeviceAction(
-                L"USE COMMAND",
-                verified,
-                L"START",
-                L"Sending USE command to pipe " + policy.pipeName() +
-                    L"; attempt=" + std::to_wstring(attempt) + L"/" + std::to_wstring(maximumAttempts) + L".");
-            trace.step(L"Отправляем команду USE в службу dkclient. Попытка " +
-                std::to_wstring(attempt) + L" из " + std::to_wstring(maximumAttempts) + L".");
-            if (progress) progress(7, 9, L"Подключаем токен, попытка " +
-                std::to_wstring(attempt) + L" из " + std::to_wstring(maximumAttempts));
-            const ULONGLONG commandStartedAt = GetTickCount64();
-            useCommandSent = true;
-            try {
-                response = ipc.issueCommand(L"USE," + verified.endpoint, kUseCommandTimeoutMs);
-            }
-            catch (const std::exception& error) {
-                // No answer does not mean the token was not connected; the
-                // DEVICE INFO confirmation below decides.
-                trace.step(L"Служба dkclient не ответила на USE: " + humanErrorDescription(error.what()) +
-                    L". Проверяем фактическое состояние токена.");
-                response = L"ERROR: no USE response (" + widenAscii(error.what()) + L")";
-            }
-            trace.step(L"Служба dkclient ответила на USE за " +
-                std::to_wstring(GetTickCount64() - commandStartedAt) + L" мс: " +
-                (trimResponse(response).empty() ? L"пустой ответ" : trimResponse(response)) + L".");
-            const bool retry = attempt < maximumAttempts && isTransientUseFailureResponse(response);
-            AuditLogger::logDeviceAction(
-                L"USE COMMAND",
-                verified,
-                isCommandFailureResponse(response) ? (retry ? L"WARNING" : L"ERROR") : L"OK",
-                responseDetails(response) + L"; attempt=" + std::to_wstring(attempt) +
-                    L"/" + std::to_wstring(maximumAttempts));
-            if (!isCommandFailureResponse(response)) {
-                break;
-            }
-            if (!retry) {
-                break;
-            }
-            trace.step(L"Ответ временный; приложение повторит подключение автоматически без нового двойного клика.");
-            Sleep(kVpnDeviceRecoveryPollMs);
+        const auto command = DistControl::useCommand(verified.endpoint, PolicyManager::currentUserName());
+        AuditLogger::logDeviceAction(L"USE COMMAND", verified, L"START", L"Sending USE to dkclient.");
+        if (progress) progress(7, 9, L"Подключаем токен");
+        const ULONGLONG commandStartedAt = GetTickCount64();
+        useCommandSent = true;
+        try {
+            response = ipc.issueCommand(command, kUseCommandTimeoutMs);
         }
+        catch (const std::exception& error) {
+            // A timeout can race a successful connection. Only poll DEVICE INFO.
+            response = L"ERROR: no USE response (" + widenAscii(error.what()) + L")";
+        }
+        trace.step(L"Ответ USE за " + std::to_wstring(GetTickCount64() - commandStartedAt) +
+            L" мс. Проверяем фактическое состояние через DEVICE INFO.");
+        AuditLogger::logDeviceAction(L"USE COMMAND", verified,
+            isCommandFailureResponse(response) ? L"ERROR" : L"OK", responseDetails(response));
         const bool useReportedFailure = isCommandFailureResponse(response);
         if (progress) progress(8, 9, L"Подтверждаем подключение и сохраняем таймер");
         try {

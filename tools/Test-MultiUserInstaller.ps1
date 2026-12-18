@@ -58,6 +58,15 @@ try {
     function Try-StartService { param($Name) $script:Actions.Add("start:$Name") }
     function Stop-ExistingService { param($Name) throw "Unexpected stop of $Name" }
     function Copy-RequiredFile { param($Source, $Destination) throw "Unexpected shared backend overwrite: $Destination" }
+    & {
+        function Get-CimInstance { param($ClassName,$Filter,$ErrorAction)
+            [pscustomobject]@{StartName='LAB\old-user'}
+        }
+        $blocked = $false
+        try { Install-SharedDkClientRuntime }
+        catch { if ($_.Exception.Message -notlike 'DC-PROFILE:*') { throw }; $blocked = $true }
+        Assert ($blocked -and $script:Actions.Count -eq 0) 'D07: legacy service must remain untouched.'
+    }
     Install-SharedDkClientRuntime
     Assert ($script:Actions.Count -eq 1 -and $script:Actions[0] -eq 'start:dkclient') 'Second user did not reuse the shared service.'
     Assert ([IO.File]::ReadAllText((Join-Path $SharedRuntimeDirectory 'dkcl.ini')) -eq 'original shared configuration') 'Shared configuration was overwritten.'

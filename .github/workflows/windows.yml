@@ -22,6 +22,9 @@ jobs:
         run: |
           .\Analyze-DiskControl.Tests.ps1
           .\tools\Test-InstallerChecks.ps1
+          try { .\tests\SetupChecks.ps1 } catch { Write-Host "::error::$($_.Exception.Message)"
+            throw
+          }
 
       # VS 2022 provides v143. Keep the local v145 project defaults intact.
       - name: Build central components

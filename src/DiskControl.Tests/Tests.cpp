@@ -2,6 +2,7 @@
 #include "DeviceAccessService.h"
 #include "DeviceParser.h"
 #include "IpcClient.h"
+#include "UseCommand.h"
 #include "PolicyManager.h"
 #include "UsageStateStore.h"
 #include "UsageStateSync.h"
@@ -69,6 +70,31 @@ std::string narrowAscii(const std::wstring& value) {
         result.push_back(static_cast<char>(ch));
     }
     return result;
+}
+
+std::string expectedUse(const std::string& endpoint) {
+    wchar_t user[512]{};
+    DWORD size = 512;
+    require(GetUserNameW(user, &size) != FALSE, "Cannot read current Windows login.");
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, user, -1, nullptr, 0, nullptr, nullptr);
+    std::string login(bytes, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, user, -1, login.data(), bytes, nullptr, nullptr);
+    login.pop_back();
+    return "USE," + endpoint + "," + login + "\\";
+}
+
+void testUseCommandOwner() {
+    const std::wstring endpoint = L"distkontrolusb64-3-Gr-01-Gr-01.7144";
+    for (const auto* name : {L"OSNOVA\\a.nikitin", L"a.nikitin"}) {
+        require(DistControl::useCommand(endpoint, name) ==
+            L"USE,distkontrolusb64-3-Gr-01-Gr-01.7144,a.nikitin\\", "D07: wrong wire format");
+    }
+    for (const auto* invalid : {L"", L"DOMAIN\\", L"a,b", L"a\nb", L"d\\a\\b"}) {
+        bool rejected = false;
+        try { DistControl::useCommand(endpoint, invalid); }
+        catch (const std::runtime_error&) { rejected = true; }
+        require(rejected, "D07: malformed owner accepted");
+    }
 }
 
 HANDLE createTestPipe(const std::wstring& name) {
@@ -368,7 +394,7 @@ void testUseDeviceAllowsSlowUseResponse() {
             else if (command == "SERVER INFO,OFFICE-HUB-Gr-1") {
                 response = "STATE: Logged in\r\n";
             }
-            else if (command == "USE,OFFICE-HUB-Gr-1.3") {
+            else if (command == expectedUse("OFFICE-HUB-Gr-1.3")) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(150));
                 useReceived = true;
                 response = "OK";
@@ -422,7 +448,7 @@ void testUseDeviceAllowsSlowUseResponse() {
         "LIST",
         "SERVER INFO,OFFICE-HUB-Gr-1",
         "DEVICE INFO,OFFICE-HUB-Gr-1.3",
-        "USE,OFFICE-HUB-Gr-1.3",
+        expectedUse("OFFICE-HUB-Gr-1.3"),
         "DEVICE INFO,OFFICE-HUB-Gr-1.3"
     };
     require(commands == expectedCommands,
@@ -467,9 +493,9 @@ void testUseDeviceFailedResponseIsError() {
 
     std::atomic_bool serverOk = true;
     std::thread server([pipe, &serverOk]() {
-        // One preparation cycle, four USE attempts with recovery between them,
-        // and one final DEVICE INFO confirmation.
-        for (int requestIndex = 0; requestIndex < 19; ++requestIndex) {
+        int sent = 0;
+        int confirmations = 0;
+        while (true) {
             char request[256]{};
             DWORD read = 0;
             if (!connectTestPipe(pipe) || !ReadFile(pipe, request, sizeof(request), &read, nullptr)) {
@@ -478,6 +504,13 @@ void testUseDeviceFailedResponseIsError() {
             }
 
             const std::string command(request, request + read);
+            if (command == "QUIT") {
+                if (sent != 1 || confirmations == 0) serverOk = false;
+                DisconnectNamedPipe(pipe);
+                break;
+            }
+            if (command == expectedUse("OFFICE-HUB-Gr-1.3")) ++sent;
+            if (sent && command == "DEVICE INFO,OFFICE-HUB-Gr-1.3") ++confirmations;
             std::string response;
             if (command == "DEVICE INFO,OFFICE-HUB-Gr-1.3") {
                 response = "NICKNAME: Failed Key\r\nPRODUCT: Rutoken\r\nIN USE BY: NO ONE\r\n";
@@ -488,7 +521,7 @@ void testUseDeviceFailedResponseIsError() {
             else if (command == "SERVER INFO,OFFICE-HUB-Gr-1") {
                 response = "STATE: Logged in\r\n";
             }
-            else if (command == "USE,OFFICE-HUB-Gr-1.3") {
+            else if (command == expectedUse("OFFICE-HUB-Gr-1.3")) {
                 response = "FAILED";
             }
             else {
@@ -525,6 +558,8 @@ void testUseDeviceFailedResponseIsError() {
         failed = std::string(error.what()).find("FAILED") != std::string::npos;
     }
 
+    try { IpcClient(pipeName).issueCommand(L"QUIT", 1000); }
+    catch (const std::exception&) {}
     server.join();
     PolicyManager::setConfigPathOverride(L"");
     require(serverOk, "Failed USE test pipe server failed.");
@@ -587,7 +622,7 @@ void testUseDeviceRecoversWhenTokenConnectsAfterFailure() {
             }
             std::string response;
             if (command == "DEVICE INFO,OFFICE-HUB-Gr-1.4") {
-                const bool connected = useCount >= 4 && ++infoAfterLastUse >= 2;
+                const bool connected = useCount == 1 && ++infoAfterLastUse >= 2;
                 response = connected
                     ? "NICKNAME: Late Key\r\nPRODUCT: Rutoken\r\nIN USE BY: YOU\r\n"
                     : "NICKNAME: Late Key\r\nPRODUCT: Rutoken\r\nIN USE BY: NO ONE\r\n";
@@ -598,8 +633,8 @@ void testUseDeviceRecoversWhenTokenConnectsAfterFailure() {
             else if (command == "SERVER INFO,OFFICE-HUB-Gr-1") {
                 response = "STATE: Logged in\r\n";
             }
-            else if (command == "USE,OFFICE-HUB-Gr-1.4") {
-                ++useCount;
+            else if (command == expectedUse("OFFICE-HUB-Gr-1.4")) {
+                if (++useCount > 1) serverOk = false;
                 response = "FAILED";
             }
             else {
@@ -1028,7 +1063,7 @@ public:
                         }
                         else if (stopObserved_ && incompleteAfterStop_) response = L"PRODUCT: Rutoken lite\n";
                     }
-                    else if (command == "USE," + narrowAscii(endpoint)) {
+                    else if (command == expectedUse(narrowAscii(endpoint))) {
                         ++useCommands;
                         used_ = true;
                         response = L"OK";
@@ -2788,6 +2823,7 @@ int wmain(int argc, wchar_t** argv) {
         testUseDeviceFailedResponseIsError();
         testUseDeviceRecoversWhenTokenConnectsAfterFailure();
         testRevokedActiveTokenCanBeStopped();
+        testUseCommandOwner();
         testParseList();
         testApplyDeviceInfo();
         testPolicyMatching();

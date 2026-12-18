@@ -107,4 +107,22 @@ if ($unknownRules.Count -ne 0) {
     throw "Пользователь без назначения не должен получать устройства."
 }
 
+& {
+    $commands = [Collections.Generic.List[string]]::new()
+    function Invoke-DkCommand($PipeName,$Command) {
+        $commands.Add($Command)
+        if ($Command.StartsWith('USE,')) { throw 'timeout' }
+        return "IN USE BY: $ownerReply"
+    }
+    foreach ($ownerReply in 'YOU','NO ONE','OTHER') {
+        $commands.Clear()
+        $success = $false
+        try { $success = (Invoke-OwnerUse 'fixture' 'hub.1' 'OSNOVA\a.nikitin') -eq 'OK' }
+        catch { if ($ownerReply -eq 'YOU') { throw } }
+        if ($success -ne ($ownerReply -eq 'YOU') -or
+            ($commands -join '|') -cne 'USE,hub.1,a.nikitin\|DEVICE INFO,hub.1') {
+            throw "D07: incorrect command sequence or result for $ownerReply"
+        }
+    }
+}
 Write-Host "Все тесты пройдены."

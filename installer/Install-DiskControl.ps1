@@ -23,7 +23,6 @@ param(
     [string]$VpnProfilesFile = $env:DISKCONTROL_VPN_PROFILES_FILE,
     [string]$CentralServerUrl = $env:DISTCONTROL_SERVER_URL,
     [string]$DkClientMode = $env:DISTCONTROL_DKCLIENT_MODE,
-    [securestring]$ServicePassword,
     [switch]$SkipBuild,
     [switch]$NoStartService,
     [switch]$NoDesktopShortcut,
@@ -72,19 +71,11 @@ $script:InstallLogPath = $null
 $script:InstallWarnings = New-Object System.Collections.Generic.List[string]
 $VpnProfileId = if ([string]::IsNullOrWhiteSpace($VpnProfileIdInput)) { "" } else { $VpnProfileIdInput.Trim() }
 $DkClientMode = if ([string]::IsNullOrWhiteSpace($DkClientMode)) { "SystemService" } else { $DkClientMode.Trim() }
-if ($DkClientMode -notin @("Service", "ServiceLocal", "SystemService", "SystemServiceLocal")) {
+if ($DkClientMode -notin @("SystemService", "SystemServiceLocal")) {
     throw "Unknown dkclient mode: $DkClientMode"
 }
 $SystemDkClientMode = $DkClientMode -like 'SystemService*'
 $LocalOnlyMode = $DkClientMode -like '*Local'
-$setupCheckedPassword = $false
-if ($env:DISKCONTROL_SERVICE_PASSWORD) {
-    try {
-        $ServicePassword = ConvertTo-SecureString $env:DISKCONTROL_SERVICE_PASSWORD -AsPlainText -Force
-        $setupCheckedPassword = $true
-    } finally { Remove-Item Env:DISKCONTROL_SERVICE_PASSWORD }
-}
-
 function Write-InstallLogLine([string]$Message) {
     if ([string]::IsNullOrWhiteSpace($script:InstallLogPath)) {
         return
@@ -486,101 +477,6 @@ function Remove-DkClientStartup {
     }
 }
 
-function Resolve-DefaultServiceAccount {
-    try {
-        return [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    }
-    catch {
-        if ($env:USERDOMAIN -and $env:USERNAME) {
-            return "$env:USERDOMAIN\$env:USERNAME"
-        }
-        return $env:USERNAME
-    }
-}
-
-function Resolve-ServiceCredential {
-    $account = $ServiceAccount
-    if ([string]::IsNullOrWhiteSpace($account)) {
-        $account = Resolve-DefaultServiceAccount
-    }
-
-    $password = $ServicePassword
-    $checkedBySetup = $setupCheckedPassword
-
-    if (-not $password) {
-        if ($DryRun) {
-            Write-Step "DRY-RUN: service account would be $account"
-            return $null
-        }
-
-        Write-Host ""
-        Write-Host "DistControl will run dkclient service as: $account"
-        Write-Host "Enter this Windows account password. It is passed to Windows Service Control Manager."
-        $wrongAttempts = 0
-        while ($true) {
-            $password = Read-Host -Prompt "Password for $account" -AsSecureString
-            if (-not $password -or $password.Length -eq 0) {
-                throw "Service account password is required."
-            }
-            if (Test-ServiceAccountPassword $account $password ([ref]$wrongAttempts) -AllowRetry) {
-                break
-            }
-        }
-        $checkedBySetup = $true
-    }
-
-    if (-not $password) {
-        throw "Service account password is required."
-    }
-    if (-not $checkedBySetup -and -not $DryRun) {
-        $ignored = 0
-        [void](Test-ServiceAccountPassword $account $password ([ref]$ignored))
-    }
-
-    return New-Object System.Management.Automation.PSCredential($account, $password)
-}
-
-# Checks the password with a network logon right after it is entered. Returns
-# $true to continue, $false to ask again; throws when installation must stop.
-# Only wrong passwords count towards the limit (the domain lockout policy
-# counts them too).
-function Test-ServiceAccountPassword([string]$Account, [securestring]$Password, [ref]$WrongAttempts, [switch]$AllowRetry) {
-    if (-not ("CredentialCheck" -as [type])) {
-        Add-Type -Path (Join-Path $PSScriptRoot "CredentialCheck.cs")
-    }
-    $plain = [IntPtr]::Zero
-    $logonError = 0
-    try {
-        $plain = [Runtime.InteropServices.Marshal]::SecureStringToGlobalAllocUnicode($Password)
-        $logonError = [CredentialCheck]::Validate($Account, [Runtime.InteropServices.Marshal]::PtrToStringUni($plain))
-    }
-    finally {
-        if ($plain -ne [IntPtr]::Zero) {
-            [Runtime.InteropServices.Marshal]::ZeroFreeGlobalAllocUnicode($plain)
-        }
-    }
-    $result = [CredentialCheck]::Classify($logonError)
-    $message = [CredentialCheck]::Message($result, $Account, $logonError)
-    if ($result -eq [CredentialCheckResult]::Valid) {
-        Write-Step "Service account password checked"
-        return $true
-    }
-    if ([CredentialCheck]::CountsAsWrongPassword($result)) {
-        $WrongAttempts.Value++
-        Write-InstallLogLine "[DistControl] Service account password check failed: wrong password, attempt $($WrongAttempts.Value)"
-        if (-not $AllowRetry -or $WrongAttempts.Value -ge [CredentialCheck]::MaximumWrongPasswordAttempts) {
-            throw "$message Installation stopped after $($WrongAttempts.Value) wrong attempt(s) so that the account is not locked by the domain policy."
-        }
-        Write-Host "$message Attempts left: $([CredentialCheck]::MaximumWrongPasswordAttempts - $WrongAttempts.Value)."
-        return $false
-    }
-    if ([CredentialCheck]::MayContinueUnverified($result)) {
-        Write-InstallWarning "$message Installation continues without a password check; the service will not start if the password is wrong."
-        return $true
-    }
-    throw $message
-}
-
 function Resolve-PrivilegeIdentity([string]$Account) {
     try {
         $sid = (New-Object Security.Principal.NTAccount($Account)).Translate([Security.Principal.SecurityIdentifier])
@@ -589,76 +485,6 @@ function Resolve-PrivilegeIdentity([string]$Account) {
     catch {
         Write-InstallWarning ("Cannot resolve service account '{0}' to SID. secedit will try the account name directly: {1}" -f $Account, $_.Exception.Message)
         return $Account
-    }
-}
-
-function Grant-LogonAsServiceRight([string]$Account) {
-    Write-Step "Grant 'Log on as a service' to $Account"
-    if ($DryRun) {
-        return
-    }
-
-    $identity = Resolve-PrivilegeIdentity $Account
-    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("DiskControl-SeServiceLogonRight-" + [Guid]::NewGuid().ToString("N"))
-    [System.IO.Directory]::CreateDirectory($tempDir) | Out-Null
-    $exportPath = Join-Path $tempDir "export.inf"
-    $importPath = Join-Path $tempDir "import.inf"
-    $databasePath = Join-Path $tempDir "secedit.sdb"
-
-    try {
-        & secedit.exe /export /cfg $exportPath /areas USER_RIGHTS | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "secedit export failed with exit code $LASTEXITCODE"
-        }
-
-        $existingLine = Get-Content -LiteralPath $exportPath -ErrorAction SilentlyContinue |
-            Where-Object { $_ -match "^\s*SeServiceLogonRight\s*=" } |
-            Select-Object -First 1
-
-        $values = @()
-        if ($existingLine) {
-            $raw = ($existingLine -split "=", 2)[1]
-            $values = @($raw -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-        }
-
-        $alreadyPresent = $false
-        foreach ($value in $values) {
-            if ([string]::Equals($value, $identity, [StringComparison]::OrdinalIgnoreCase)) {
-                $alreadyPresent = $true
-                break
-            }
-        }
-
-        if (-not $alreadyPresent) {
-            $values += $identity
-        }
-
-        $rightLine = "SeServiceLogonRight = " + ($values -join ",")
-        $content = @(
-            "[Unicode]",
-            "Unicode=yes",
-            "[Version]",
-            'signature="$CHICAGO$"',
-            "Revision=1",
-            "[Privilege Rights]",
-            $rightLine
-        )
-        Set-Content -LiteralPath $importPath -Encoding Unicode -Value $content
-
-        & secedit.exe /configure /db $databasePath /cfg $importPath /areas USER_RIGHTS | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "secedit configure failed with exit code $LASTEXITCODE"
-        }
-    }
-    finally {
-        try {
-            if ([System.IO.Directory]::Exists($tempDir)) {
-                [System.IO.Directory]::Delete($tempDir, $true)
-            }
-        }
-        catch {
-            Write-InstallWarning ("Cannot remove temporary secedit directory '{0}': {1}" -f $tempDir, $_.Exception.Message)
-        }
     }
 }
 
@@ -1705,19 +1531,19 @@ function Register-MachineInstallContext {
     Set-RegistryValue $MachineInstallContextRegistryPath "SharedRuntime" 1 "DWord"
 }
 
-function Install-SharedDkClientRuntime {
-    if (-not $SystemDkClientMode) {
-        if (@(Get-RegisteredClientContexts | Where-Object TargetUserSid -ne $EffectiveTargetUserSid).Count) {
-            throw "На ПК установлен DistControl для другого пользователя. Выберите LocalSystem."
-        }
-        $accountSid = ([Security.Principal.NTAccount]::new($ServiceAccount)).Translate([Security.Principal.SecurityIdentifier]).Value
-        if ($accountSid -ne $EffectiveTargetUserSid) { throw "Учётная запись службы не совпадает с профилем." }
-        $personalCredential = Resolve-ServiceCredential
+function Get-DkClientSystemService {
+    $service = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'" -ErrorAction Stop
+    if ($service -and $service.StartName -notin @('LocalSystem', 'NT AUTHORITY\SYSTEM')) {
+        throw 'DC-PROFILE: существующая служба dkclient работает от другой учётной записи. Установка остановлена. Согласуйте переход на LocalSystem с администратором.'
     }
-    $service = Get-CimInstance Win32_Service -Filter "Name = '$ServiceName'" -ErrorAction SilentlyContinue
+    return $service
+}
+
+function Install-SharedDkClientRuntime {
+    $service = Get-DkClientSystemService
     $sharedExe = Join-Path $SharedRuntimeDirectory 'dkcl64.exe'
     $sharedIni = Join-Path $SharedRuntimeDirectory 'dkcl.ini'
-    $reuse = $SystemDkClientMode -and $service -and $service.StartName -eq 'LocalSystem' -and $service.PathName -and
+    $reuse = $service -and $service.PathName -and
         $service.PathName.StartsWith('"' + $sharedExe + '"', [StringComparison]::OrdinalIgnoreCase) -and
         (Test-Path -LiteralPath $sharedExe) -and (Test-Path -LiteralPath $sharedIni)
     if ($reuse) {
@@ -1747,8 +1573,7 @@ function Install-SharedDkClientRuntime {
         }
     }
     Set-DistKontrolHubRoutes $sharedIni
-    if ($SystemDkClientMode) { Register-DkClientSystemService }
-    else { Register-DkClientService $personalCredential }
+    Register-DkClientSystemService
 }
 
 function Migrate-LegacyClientAgent {
@@ -1960,37 +1785,6 @@ public static class DistControlRootDevice
     }
 }
 
-function Register-DkClientService($credential) {
-    $exePath = Join-Path $SharedRuntimeDirectory "dkcl64.exe"
-    $iniPath = Join-Path $SharedRuntimeDirectory "dkcl.ini"
-    $binPath = "`"$exePath`" -n --config=`"$iniPath`""
-    $serviceAccountName = if ($credential) { $credential.UserName } else { Resolve-DefaultServiceAccount }
-
-    Remove-DkClientStartup
-    Grant-LogonAsServiceRight $serviceAccountName
-    Remove-DkClientInteractiveTask
-    Remove-ExistingService $ServiceName
-    Stop-InstalledDkClientProcess
-    Write-Step "Create service $ServiceName as $serviceAccountName"
-    if ($DryRun) {
-        Write-Step "DRY-RUN: New-Service -Name $ServiceName -BinaryPathName $binPath -DisplayName $ServiceDisplayName -StartupType Automatic -Credential $serviceAccountName"
-    }
-    else {
-        New-Service -Name $ServiceName -BinaryPathName $binPath -DisplayName $ServiceDisplayName -StartupType Automatic -Credential $credential | Out-Null
-        Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName" -Name ImagePath -Value $binPath
-    }
-
-    Invoke-External "sc.exe" @("sidtype", $ServiceName, "unrestricted")
-    Set-DkClientFilesAcl
-    Invoke-ExternalOptional "sc.exe" @("description", $ServiceName, "DistKontrolUSB client used by DistControl.") "Cannot set service description"
-    Invoke-ExternalOptional "sc.exe" @("failure", $ServiceName, "reset=", "86400", "actions=", "restart/60000/restart/60000") "Cannot set service recovery policy"
-
-    if (-not $NoStartService) {
-        Try-StartService $ServiceName
-        Test-DkClientPipeReady $ServiceName $(if ($script:VirtualHereDriverInstalledNow) { 40 } else { 15 })
-    }
-}
-
 function Remove-DkClientInteractiveTask {
     $task = Get-ScheduledTask -TaskName $InteractiveDkClientTaskName -ErrorAction SilentlyContinue
     if (-not $task) {
@@ -2037,6 +1831,7 @@ if (-not $DryRun) {
     Start-InstallLog
     Write-InstallEnvironmentSummary
     Enter-ClientLifecycleLock
+    [void](Get-DkClientSystemService)
 }
 else {
     Assert-AbsoluteDirectoryParameter "InstallDir" $InstallDir
@@ -2177,7 +1972,7 @@ Write-Step "Installation completed"
 Write-Host "InstallDir: $InstallDir"
 Write-Host "Policy:     $PolicyPath"
 Write-Host "Usage:      $UsageStatePath"
-Write-Host "dkclient:   $(if ($SystemDkClientMode) { "service $ServiceName as LocalSystem" } else { "service $ServiceName as $ServiceAccount" })"
+Write-Host "dkclient:   service $ServiceName as LocalSystem"
 if ($script:InstallWarnings.Count -gt 0) {
     Write-Host "Warnings:"
     foreach ($warning in $script:InstallWarnings) {

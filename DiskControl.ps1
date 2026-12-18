@@ -174,6 +174,22 @@ function Invoke-DkCommand {
     }
 }
 
+function Invoke-OwnerUse([string]$PipeName, [string]$Endpoint, [string]$Identity) {
+    $login = $Identity -replace '^[^\\]+\\', ''
+    if ([string]::IsNullOrWhiteSpace($login) -or [string]::IsNullOrWhiteSpace($Endpoint) -or
+        $login -match '[,\\\x00-\x1f]' -or $Endpoint -match '[,\\\x00-\x1f]') {
+        throw 'Некорректный логин Windows или адрес устройства.'
+    }
+    try { [void](Invoke-DkCommand -PipeName $PipeName -Command ('USE,{0},{1}\' -f $Endpoint,$login)) }
+    catch { Write-Verbose 'Нет подтверждения USE. Проверяем DEVICE INFO.' }
+    $info = Invoke-DkCommand -PipeName $PipeName -Command "DEVICE INFO,$Endpoint"
+    $owner = Get-FieldValue -Text $info -Field 'IN USE BY'
+    if ($owner -ne 'YOU') {
+        throw 'Подключение не подтверждено через DEVICE INFO. Проверьте владельца устройства.'
+    }
+    return 'OK'
+}
+
 function Get-FieldValue {
     param(
         [string]$Text,
@@ -436,9 +452,11 @@ function Invoke-SelectedDeviceCommand {
             throw "Устройство недоступно или больше не соответствует белому списку."
         }
 
-        $response = Invoke-DkCommand `
-            -PipeName $config.pipeName `
-            -Command ("{0},{1}" -f $Command, $device.Endpoint)
+        $response = if ($Command -eq 'USE') {
+            Invoke-OwnerUse $config.pipeName $device.Endpoint (Get-CurrentUserContext).FullName
+        } else {
+            Invoke-DkCommand -PipeName $config.pipeName -Command ("{0},{1}" -f $Command, $device.Endpoint)
+        }
 
         $statusLabel.Text = if ($response) {
             $response

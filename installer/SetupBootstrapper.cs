@@ -96,7 +96,6 @@ internal static class SetupBootstrapper
     private sealed class ServiceCredentials
     {
         public string Account;
-        public string Password;
         public string UsageStateDirectory;
         public string TargetUserSid;
         public string TargetProfileDirectory;
@@ -331,7 +330,6 @@ internal static class SetupBootstrapper
             PowerShellResult result = silentMsiInstall
                 ? RunPowerShell(launcher, tempRoot, credentials, null)
                 : ShowInstallProgress(launcher, tempRoot, credentials);
-            credentials.Password = string.Empty;
             if (result.ExitCode != 0)
             {
                 string failure = BuildInstallFailureMessage(result.ExitCode, result.Output);
@@ -635,7 +633,6 @@ internal static class SetupBootstrapper
         return new ServiceCredentials
         {
             Account = account,
-            Password = string.Empty,
             UsageStateDirectory = DefaultUsageStateDirectoryValue(),
             TargetUserSid = installContext.Sid,
             TargetProfileDirectory = installContext.ProfileDirectory,
@@ -713,21 +710,16 @@ internal static class SetupBootstrapper
         {
             CheckBox agent = new CheckBox { Left = 18, Top = 41, Width = 490, Checked = true,
                 Text = "Агент центрального управления и обновлений" };
-            RadioButton system = new RadioButton { Left = 18, Top = 80, Width = 490, Checked = true,
-                Text = "Служба dkclient: LocalSystem (без пароля)" };
-            RadioButton personal = new RadioButton { Left = 18, Top = 106, Width = 490,
-                Text = "Служба dkclient: учётная запись сотрудника и пароль" };
             Button next = new Button { Left = 310, Top = 198, Width = 96, Text = "Далее", DialogResult = DialogResult.OK };
             Button cancel = new Button { Left = 415, Top = 198, Width = 96, Text = "Отмена", DialogResult = DialogResult.Cancel };
             form.Controls.AddRange(new Control[] {
                 new Label { Left = 18, Top = 16, Width = 490, Text = "Клиент DistControl и служба USB устанавливаются всегда." },
-                agent, system, personal, new Label { Left = 18, Top = 139, Width = 490, Height = 54,
-                    Text = "На персональном ПК старый клиент увидит имя учётной записи службы. После смены пароля его нужно обновить в службе. Для общего ПК выберите LocalSystem." },
+                agent, new Label { Left = 18, Top = 86, Width = 490, Height = 80,
+                    Text = "Служба dkclient запускается от LocalSystem без пароля сотрудника. При подключении DistControl передаёт логин текущего пользователя Windows." },
                 next, cancel });
             form.AcceptButton = next;
             form.CancelButton = cancel;
             if (form.ShowDialog() != DialogResult.OK) return null;
-            if (personal.Checked) return PromptServiceCredentials(agent.Checked);
             return agent.Checked ? PromptManagedSystemServiceSettings() : PromptInteractiveTestSettings();
         }
     }
@@ -810,7 +802,6 @@ internal static class SetupBootstrapper
                 credentials = new ServiceCredentials
                 {
                     Account = account,
-                    Password = string.Empty,
                     UsageStateDirectory = usageStateDirectory,
                     TargetUserSid = installContext.Sid,
                     TargetProfileDirectory = installContext.ProfileDirectory,
@@ -934,7 +925,6 @@ internal static class SetupBootstrapper
                 credentials = new ServiceCredentials
                 {
                     Account = account,
-                    Password = string.Empty,
                     UsageStateDirectory = usageStateDirectory,
                     TargetUserSid = installContext.Sid,
                     TargetProfileDirectory = installContext.ProfileDirectory,
@@ -954,262 +944,6 @@ internal static class SetupBootstrapper
             DistControl.VersionFooter.AddTo(form);
             if (form.ShowDialog() != DialogResult.OK) return null;
         }
-        return credentials;
-    }
-
-    private static ServiceCredentials PromptServiceCredentials(bool managed)
-    {
-        ServiceCredentials credentials = null;
-
-        using (Form form = new Form())
-        {
-            form.Text = ProductName + " - учетная запись службы";
-            form.Width = 570;
-            form.Height = 440;
-            form.FormBorderStyle = FormBorderStyle.FixedDialog;
-            form.StartPosition = FormStartPosition.CenterScreen;
-            form.MaximizeBox = false;
-            form.MinimizeBox = false;
-            form.ShowInTaskbar = true;
-
-            Label info = new Label();
-            info.Left = 14;
-            info.Top = 14;
-            info.Width = 525;
-            info.Height = 58;
-            info.Text = "Укажите текущую учетную запись Windows. DistControl установится только в ее профиль, а служба dkclient будет показывать этого пользователя у занятых USB-токенов.";
-            form.Controls.Add(info);
-
-            Label accountLabel = new Label();
-            accountLabel.Left = 14;
-            accountLabel.Top = 82;
-            accountLabel.Width = 120;
-            accountLabel.Height = 20;
-            accountLabel.Text = "Учетная запись";
-            form.Controls.Add(accountLabel);
-
-            TextBox accountBox = new TextBox();
-            accountBox.Left = 140;
-            accountBox.Top = 78;
-            accountBox.Width = 395;
-            accountBox.Text = DefaultServiceAccount();
-            form.Controls.Add(accountBox);
-
-            Label passwordLabel = new Label();
-            passwordLabel.Left = 14;
-            passwordLabel.Top = 122;
-            passwordLabel.Width = 120;
-            passwordLabel.Height = 20;
-            passwordLabel.Text = "Пароль";
-            form.Controls.Add(passwordLabel);
-
-            TextBox passwordBox = new TextBox();
-            passwordBox.Left = 140;
-            passwordBox.Top = 118;
-            passwordBox.Width = 395;
-            passwordBox.UseSystemPasswordChar = true;
-            form.Controls.Add(passwordBox);
-
-            Label usageLabel = new Label();
-            usageLabel.Left = 14;
-            usageLabel.Top = 158;
-            usageLabel.Width = 120;
-            usageLabel.Height = 20;
-            usageLabel.Text = "Папка таймеров";
-            form.Controls.Add(usageLabel);
-
-            TextBox usageBox = new TextBox();
-            usageBox.Left = 140;
-            usageBox.Top = 154;
-            usageBox.Width = 395;
-            usageBox.Text = DefaultUsageStateDirectoryValue();
-            form.Controls.Add(usageBox);
-
-            Label usageHint = new Label();
-            usageHint.Left = 140;
-            usageHint.Top = 182;
-            usageHint.Width = 395;
-            usageHint.Height = 34;
-            usageHint.Text = "Общая папка таймеров для всех компьютеров. Если оставить путь пустым, состояние будет сохранено в локальном профиле пользователя.";
-            form.Controls.Add(usageHint);
-
-            Label serverLabel = new Label();
-            serverLabel.Left = 14;
-            serverLabel.Top = 226;
-            serverLabel.Width = 120;
-            serverLabel.Height = 20;
-            serverLabel.Text = "Сервер управления";
-            form.Controls.Add(serverLabel);
-
-            TextBox serverBox = new TextBox();
-            serverBox.Left = 140;
-            serverBox.Top = 222;
-            serverBox.Width = 395;
-            serverBox.Enabled = managed;
-            serverBox.Text = managed ? DefaultServerUrlValue() : "";
-            form.Controls.Add(serverBox);
-
-            Label note = new Label();
-            note.Left = 14;
-            note.Top = 260;
-            note.Width = 525;
-            note.Height = 72;
-            note.Text = managed ? "Сервер получит заявку на подключение. Пароль нужен только для службы dkclient." :
-                "Локальная установка без агента центрального управления.";
-            form.Controls.Add(note);
-
-            Button okButton = new Button();
-            okButton.Left = 345;
-            okButton.Top = 355;
-            okButton.Width = 90;
-            okButton.Height = 28;
-            okButton.Text = "Установить";
-            form.Controls.Add(okButton);
-
-            Button cancelButton = new Button();
-            cancelButton.Left = 445;
-            cancelButton.Top = 355;
-            cancelButton.Width = 90;
-            cancelButton.Height = 28;
-            cancelButton.Text = "Отмена";
-            form.Controls.Add(cancelButton);
-
-            int wrongPasswordAttempts = 0;
-            okButton.Click += delegate
-            {
-                string account = accountBox.Text.Trim();
-                string password = passwordBox.Text;
-                if (string.IsNullOrWhiteSpace(account))
-                {
-                    MessageBox.Show("Укажите учетную запись службы, например OSNOVA\\ivanov.", ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    accountBox.Focus();
-                    return;
-                }
-                if (string.IsNullOrEmpty(password))
-                {
-                    MessageBox.Show("Введите пароль учетной записи службы.", ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    passwordBox.Focus();
-                    return;
-                }
-
-                // Check the password now instead of failing at service start.
-                int logonError = CredentialCheck.Validate(account, password);
-                CredentialCheckResult check = CredentialCheck.Classify(logonError);
-                if (check != CredentialCheckResult.Valid)
-                {
-                    string checkMessage = CredentialCheck.Message(check, account, logonError);
-                    if (CredentialCheck.CountsAsWrongPassword(check))
-                    {
-                        wrongPasswordAttempts++;
-                        if (wrongPasswordAttempts >= CredentialCheck.MaximumWrongPasswordAttempts)
-                        {
-                            MessageBox.Show(checkMessage + "\r\n\r\nПароль введен неверно " + wrongPasswordAttempts +
-                                " раза. Установка остановлена, чтобы не заблокировать учетную запись политикой домена.",
-                                ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                            form.DialogResult = DialogResult.Cancel;
-                            form.Close();
-                            return;
-                        }
-                        MessageBox.Show(checkMessage + "\r\n\r\nОсталось попыток: " +
-                            (CredentialCheck.MaximumWrongPasswordAttempts - wrongPasswordAttempts) + ".",
-                            ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        passwordBox.Clear();
-                        passwordBox.Focus();
-                        return;
-                    }
-                    if (!CredentialCheck.MayContinueUnverified(check))
-                    {
-                        MessageBox.Show(checkMessage, ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        accountBox.Focus();
-                        return;
-                    }
-                    if (MessageBox.Show(checkMessage + "\r\n\r\nПродолжить установку без проверки пароля? " +
-                            "Если пароль неверный, служба не запустится.",
-                            ProductName + " Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
-                    {
-                        passwordBox.Focus();
-                        return;
-                    }
-                }
-
-                string usageStateDirectory = usageBox.Text.Trim();
-                if (!string.IsNullOrWhiteSpace(usageStateDirectory))
-                {
-                    if (usageStateDirectory.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
-                    {
-                        MessageBox.Show("Укажите папку для таймеров, а не файл usage.json.", ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        usageBox.Focus();
-                        return;
-                    }
-                    if (!Path.IsPathRooted(usageStateDirectory))
-                    {
-                        MessageBox.Show("Папка таймеров должна быть полным путем, например C:\\Users\\user\\AppData\\Local\\DistControl или \\\\SERVER\\Share\\DistControl.", ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        usageBox.Focus();
-                        return;
-                    }
-                }
-
-                string serverUrl = serverBox.Text.Trim();
-                if (managed)
-                {
-                    Uri parsedServer;
-                    if (string.IsNullOrWhiteSpace(serverUrl) ||
-                        !Uri.TryCreate(serverUrl, UriKind.Absolute, out parsedServer) ||
-                        (parsedServer.Scheme != Uri.UriSchemeHttp && parsedServer.Scheme != Uri.UriSchemeHttps))
-                    {
-                        MessageBox.Show("Укажите полный адрес сервера, например http://server:8765.", ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        serverBox.Focus();
-                        return;
-                    }
-                }
-
-                UserInstallContext installContext;
-                try
-                {
-                    installContext = ResolveUserInstallContext(account);
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show("Не удалось определить профиль указанного пользователя.\r\n\r\n" + ex.Message,
-                        ProductName + " Setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    accountBox.Focus();
-                    return;
-                }
-
-                credentials = new ServiceCredentials
-                {
-                    Account = account,
-                    Password = password,
-                    UsageStateDirectory = usageStateDirectory,
-                    TargetUserSid = installContext.Sid,
-                    TargetProfileDirectory = installContext.ProfileDirectory,
-                    InstallDirectory = installContext.InstallDirectory,
-                    DataDirectory = installContext.DataDirectory,
-                    RoamingAppDataDirectory = installContext.RoamingAppDataDirectory,
-                    StartMenuDirectory = installContext.StartMenuDirectory,
-                    DesktopDirectory = installContext.DesktopDirectory,
-                    ServerUrl = serverUrl
-                };
-                form.DialogResult = DialogResult.OK;
-                form.Close();
-            };
-
-            cancelButton.Click += delegate
-            {
-                form.DialogResult = DialogResult.Cancel;
-                form.Close();
-            };
-
-            form.AcceptButton = okButton;
-            form.CancelButton = cancelButton;
-
-            DistControl.VersionFooter.AddTo(form);
-            if (form.ShowDialog() != DialogResult.OK)
-            {
-                return null;
-            }
-        }
-
         return credentials;
     }
 
@@ -1527,41 +1261,6 @@ internal static class SetupBootstrapper
         }
     }
 
-    private static string DefaultServiceAccount()
-    {
-        string configuredAccount = Environment.GetEnvironmentVariable("DISKCONTROL_SERVICE_ACCOUNT");
-        if (!string.IsNullOrWhiteSpace(configuredAccount))
-        {
-            return configuredAccount.Trim();
-        }
-
-        string sessionAccount = InteractiveSessionAccount();
-        if (!string.IsNullOrWhiteSpace(sessionAccount))
-        {
-            return sessionAccount;
-        }
-
-        try
-        {
-            string identity = WindowsIdentity.GetCurrent().Name;
-            if (!string.IsNullOrWhiteSpace(identity))
-            {
-                return identity;
-            }
-        }
-        catch
-        {
-        }
-
-        if (!string.IsNullOrWhiteSpace(Environment.UserDomainName) &&
-            !string.IsNullOrWhiteSpace(Environment.UserName))
-        {
-            return Environment.UserDomainName + "\\" + Environment.UserName;
-        }
-
-        return Environment.UserName ?? string.Empty;
-    }
-
     private static UserInstallContext ResolveUserInstallContext(string account)
     {
         if (string.IsNullOrWhiteSpace(account))
@@ -1834,7 +1533,7 @@ internal static class SetupBootstrapper
         if (credentials != null)
         {
             startInfo.EnvironmentVariables["DISKCONTROL_SERVICE_ACCOUNT"] = credentials.Account ?? string.Empty;
-            startInfo.EnvironmentVariables["DISKCONTROL_SERVICE_PASSWORD"] = credentials.Password ?? string.Empty;
+            startInfo.EnvironmentVariables.Remove("DISKCONTROL_SERVICE_PASSWORD");
             startInfo.EnvironmentVariables["DISKCONTROL_USAGE_STATE_DIR"] = credentials.UsageStateDirectory ?? string.Empty;
             startInfo.EnvironmentVariables["DISTCONTROL_TARGET_USER_SID"] = credentials.TargetUserSid ?? string.Empty;
             startInfo.EnvironmentVariables["DISTCONTROL_TARGET_PROFILE_DIR"] = credentials.TargetProfileDirectory ?? string.Empty;
@@ -1848,8 +1547,7 @@ internal static class SetupBootstrapper
             startInfo.EnvironmentVariables["DISTCONTROL_DKCLIENT_MODE"] = "SystemServiceLocal";
 #else
             startInfo.EnvironmentVariables["DISTCONTROL_DKCLIENT_MODE"] =
-                (String.IsNullOrEmpty(credentials.Password) ? "SystemService" : "Service") +
-                (String.IsNullOrWhiteSpace(credentials.ServerUrl) ? "Local" : "");
+                String.IsNullOrWhiteSpace(credentials.ServerUrl) ? "SystemServiceLocal" : "SystemService";
 #endif
         }
 
@@ -2022,11 +1720,7 @@ internal static class SetupBootstrapper
             ContainsText(text, "logon failure") ||
             ContainsText(text, "неудача входа"))
         {
-#if SYSTEM_DKCLIENT_TEST
             return "Windows не смогла зарегистрировать или запустить службу dkclient под LocalSystem. Проверьте dkcl.ini, наличие dkcl64.exe и журнал событий Windows.";
-#else
-            return "Windows не смогла зарегистрировать или запустить службу dkclient под указанной учетной записью. Проверьте логин, пароль и право «Вход в качестве службы».";
-#endif
         }
         if (ContainsText(text, "dkcl64.exe is still running") ||
             ContainsText(text, "Cannot stop a conflicting dkcl64.exe"))
@@ -2051,18 +1745,14 @@ internal static class SetupBootstrapper
         if (ContainsText(text, "ERROR TYPE: System.Management.Automation.RuntimeException") ||
             ContainsText(text, "выражения со значением NULL"))
         {
-            return "внутренняя ошибка сценария установки. Службы и пароль могли быть исправны; используйте свежий установщик и приложите указанный журнал, если ошибка повторится.";
+            return "внутренняя ошибка сценария установки. используйте свежий установщик и приложите указанный журнал, если ошибка повторится.";
         }
         if (ContainsText(text, "Start-Service") ||
             ContainsText(text, "service dkclient") ||
             ContainsText(text, "служба dkclient") ||
             ContainsText(text, "did not reach Running"))
         {
-#if SYSTEM_DKCLIENT_TEST
             return "служба dkclient под LocalSystem установилась, но не запустилась. Проверьте dkcl.ini, наличие dkcl64.exe и журнал событий Windows.";
-#else
-            return "служба dkclient установилась, но не запустилась. Проверьте пароль учетной записи службы, dkcl.ini и журнал событий Windows.";
-#endif
         }
         if (ContainsText(text, "Required installer input is missing") ||
             ContainsText(text, "Required file not found"))
