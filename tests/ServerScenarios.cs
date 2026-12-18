@@ -212,6 +212,48 @@ internal static class ServerScenarios
         };
     }
 
+    private static void UseSchemaBeforeSessionEvents(string root)
+    {
+        // Exercise the v1 -> v2 migration with registrations already on disk.
+        var type = typeof(ServerStore).Assembly.GetType("DistControl.Server.LocalDatabase", true);
+        using (var db = (IDisposable)Activator.CreateInstance(type, Path.Combine(root, "DistControl.db")))
+        {
+            var execute = type.GetMethod("Execute");
+            foreach (string statement in new[] { "BEGIN IMMEDIATE", "DELETE FROM collections WHERE name='SessionEvents'",
+                                                  "PRAGMA user_version=1", "COMMIT" })
+                execute.Invoke(db, new object[] { statement, new string[0] });
+        }
+    }
+
+    private static void SendSessionEvent(string root, EnrollResponse client, SessionEvent entry)
+    {
+        var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        string prefix = "http://127.0.0.1:" + ((IPEndPoint)socket.LocalEndpoint).Port + "/";
+        socket.Stop();
+        using (var host = new ServerHost(prefix, root))
+        {
+            host.Start();
+            var request = (HttpWebRequest)WebRequest.Create(prefix + "api/v1/client/session-events");
+            request.Proxy = null;
+            request.Timeout = 5000;
+            request.Method = "POST";
+            request.ContentType = "application/json";
+            request.Headers["X-DistControl-Client"] = client.ClientId;
+            request.Headers[HttpRequestHeader.Authorization] = "Bearer " + client.ClientToken;
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+            byte[] body = System.Text.Encoding.UTF8.GetBytes(serializer.Serialize(entry));
+            request.ContentLength = body.Length;
+            using (var output = request.GetRequestStream()) output.Write(body, 0, body.Length);
+            using (var response = request.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream()))
+            {
+                var result = serializer.Deserialize<System.Collections.Generic.Dictionary<string, bool>>(reader.ReadToEnd());
+                Check(result["accepted"], "HTTP session event did not reach SQLite");
+            }
+        }
+    }
+
     private static void SessionJournal(string root)
     {
         var store = new ServerStore(root);
@@ -221,7 +263,9 @@ internal static class ServerScenarios
         string previous = Guid.NewGuid().ToString("D");
         string current = Guid.NewGuid().ToString("D");
         var start = Session(sid, previous, 1, "start", 1);
-        Check(store.AppendSessionEvent(a.ClientId, a.ClientToken, start), "Initial event rejected");
+        UseSchemaBeforeSessionEvents(root);
+        SendSessionEvent(root, a, start);
+        store = new ServerStore(root);
         Check(!store.AppendSessionEvent(a.ClientId, a.ClientToken, start), "Replay persisted twice");
         var next = Session(sid, current, 1, "start", 5);
         next.ClientId = b.ClientId;
