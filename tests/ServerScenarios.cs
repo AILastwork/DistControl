@@ -357,6 +357,10 @@ internal static class ServerScenarios
             Check(File.ReadAllText(ack) == extend.EventId, "Agent did not acknowledge replay");
         }
         var reopened = new ServerStore(root);
+        Check(reopened.SessionPage(0, 1).Single().Operation == "start" &&
+            reopened.SessionPage(1, 1).Single().Operation == "extend" && reopened.SessionPage(2, 1).Count == 0,
+            "History pagination omitted or duplicated events");
+        Reject<InvalidDataException>(() => reopened.SessionPage(-1, 1));
         string database = Path.Combine(root, "DistControl.db");
         byte[] original = File.ReadAllBytes(database);
         var at = new DateTimeOffset(2026, 1, 1, 0, 0, 15, TimeSpan.Zero);

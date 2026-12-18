@@ -39,6 +39,8 @@ namespace DistControl.CentralAdmin
     public sealed class SessionSnapshot
     {
         public string ClientId = "", SessionId = "", Nickname = "", Model = "", HubId = "", EventUtc = "", Vpn = "";
+        public string Operation = "", Reason = "", PublicIp = "";
+        public long Sequence = 0;
         public int UsbPort = 0, TimerLimitMinutes = 0;
         public int? TimerRemainingSeconds = null;
     }
@@ -262,7 +264,7 @@ namespace DistControl.CentralAdmin
         }
     }
 
-    internal sealed class MainForm : Form
+    internal sealed partial class MainForm : Form
     {
         private readonly string settingsPath;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
@@ -404,6 +406,7 @@ namespace DistControl.CentralAdmin
             sessionsPage.Controls.Add(sessionsGrid);
             sessionsPage.Controls.Add(sessionStatus);
             tabs.TabPages.Add(sessionsPage);
+            tabs.TabPages.Add(BuildHistoryPage());
             var settings = new TabPage("Настройки");
             var timers = new Button { Left = 16, Top = 16, Width = 260, Height = 38, Text = "Таймеры · общий лимит…" };
             timers.Click += async delegate { await EditTimerAsync(true); };
@@ -739,6 +742,8 @@ namespace DistControl.CentralAdmin
             try
             {
                 api = new CentralApi { ServerUrl = serverText.Text.Trim() };
+                historyRows.Clear();
+                FilterHistory();
                 sessionsGrid.Rows.Clear();
                 sessionPoll.Reset();
                 SaveSettings();

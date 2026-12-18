@@ -294,6 +294,13 @@ namespace DistControl.Server
                 WriteJson(response, 200, store.ListLogs(Query(request, "clientId"), limit));
                 return;
             }
+            if (parts.Length == 4 && parts[3] == "session-history" && method == "GET")
+            {
+                int offset;
+                if (!Int32.TryParse(Query(request, "offset"), out offset)) throw new InvalidDataException("Укажите offset.");
+                WriteJson(response, 200, store.SessionPage(offset, 500));
+                return;
+            }
             if (parts.Length == 4 && parts[3] == "open-sessions" && method == "GET")
             {
                 WriteJson(response, 200, store.ListOpenSessions());

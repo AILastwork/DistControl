@@ -68,6 +68,18 @@ internal static class ConsoleGrid
             TestLayout(settings, false);
             if (!File.Exists(settings)) throw new Exception("T049: settings not persisted");
             TestLayout(settings, true);
+            string book = Path.Combine(root, "history.xlsx");
+            Window.GetMethod("WriteWorkbook", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
+                new object[] { book, new List<string[]> { new[] { "=1+1", "Тест & <данные>" } } });
+            using (var archive = System.IO.Compression.ZipFile.OpenRead(book))
+            using (var stream = archive.GetEntry("xl/worksheets/sheet1.xml").Open())
+            {
+                var xml = new System.Xml.XmlDocument();
+                xml.Load(stream);
+                if (xml.GetElementsByTagName("f").Count != 0 || !xml.InnerText.Contains("=1+1") ||
+                    !xml.InnerText.Contains("Тест & <данные>") || xml.GetElementsByTagName("row").Count != 2)
+                    throw new Exception("Invalid workbook export");
+            }
             Console.WriteLine("T041 T049: 200 profiles, three reorderings, settings reload");
         }
         finally { Directory.Delete(root, true); }

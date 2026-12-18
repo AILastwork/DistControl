@@ -396,6 +396,16 @@ namespace DistControl.Server
             }
         }
 
+        public List<SessionEvent> SessionPage(int offset, int count)
+        {
+            if (offset < 0 || count < 1 || count > 500) throw new InvalidDataException("Неверная страница событий.");
+            lock (sync)
+            {
+                int available = Math.Max(0, data.SessionEvents.Count - offset);
+                return data.SessionEvents.GetRange(Math.Min(offset, data.SessionEvents.Count), Math.Min(count, available));
+            }
+        }
+
         public List<OpenSession> ListOpenSessions()
         {
             return ListOpenSessionsAt(DateTimeOffset.UtcNow);
