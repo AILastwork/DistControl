@@ -275,6 +275,12 @@ namespace DistControl.CentralAdmin
         private readonly DataGridView updateClientsGrid = NewGrid();
         private readonly DataGridView logsGrid = NewGrid();
         private readonly DataGridView auditGrid = NewGrid();
+        private readonly TabPage overview = new TabPage("Обзор");
+        private readonly DataGridView overviewGrid = NewGrid();
+        private readonly ComboBox overviewFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
+        private readonly Label overviewInfo = new Label { AutoSize = true, Padding = new Padding(4, 6, 0, 0) };
+        private List<ClientSummary> overviewClients = new List<ClientSummary>();
+        private bool loadingOverview;
         private readonly TabPage sessionsPage = new TabPage("Активные токены");
         private readonly DataGridView sessionsGrid = NewGrid();
         private readonly Label sessionStatus = new Label { Dock = DockStyle.Top, Height = 26, Text = "Подключитесь к серверу" };
@@ -407,6 +413,16 @@ namespace DistControl.CentralAdmin
             sessionsPage.Controls.Add(sessionStatus);
             tabs.TabPages.Add(sessionsPage);
             tabs.TabPages.Add(BuildHistoryPage());
+            var summary = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+            overviewFilter.Items.AddRange(new object[] { "Все профили", "На связи", "Нет связи", "С ошибками", "Ждут политику" });
+            overviewFilter.SelectedIndex = 0;
+            overviewFilter.SelectedIndexChanged += delegate { BindOverview(); };
+            var refreshOverview = new Button { Text = "Обновить", AutoSize = true };
+            refreshOverview.Click += async delegate { await LoadOverviewAsync(); };
+            summary.Controls.AddRange(new Control[] { overviewFilter, refreshOverview, overviewInfo });
+            overview.Controls.Add(overviewGrid);
+            overview.Controls.Add(summary);
+            tabs.TabPages.Add(overview);
             var settings = new TabPage("Настройки");
             var timers = new Button { Left = 16, Top = 16, Width = 260, Height = 38, Text = "Таймеры · общий лимит…" };
             timers.Click += async delegate { await EditTimerAsync(true); };
@@ -431,6 +447,7 @@ namespace DistControl.CentralAdmin
             {
                 countdown.Enabled = tabs.SelectedTab == sessionsPage;
                 if (countdown.Enabled) await RefreshSessionsAsync();
+                if (tabs.SelectedTab == overview) await LoadOverviewAsync();
             };
             countdown.Tick += async delegate
             {
@@ -698,6 +715,47 @@ namespace DistControl.CentralAdmin
             finally { SetBusy(false, null); }
         }
 
+        private void BindOverview()
+        {
+            int filter = overviewFilter.SelectedIndex;
+            overviewGrid.DataSource = overviewClients.Where(c =>
+                filter == 0 || (filter == 1 && c.Online) || (filter == 2 && !c.Online) ||
+                (filter == 3 && !String.IsNullOrWhiteSpace(c.LastError)) ||
+                (filter == 4 && c.AppliedPolicyRevision != c.PolicyRevision)).Select(c => new
+                {
+                    Компьютер = c.MachineName, Профиль = c.UserName, Связь = c.Online ? "Есть" : "Нет",
+                    Последняя_связь = LocalTime(c.LastSeenUtc), Клиент = c.AppVersion, Агент = c.AgentVersion,
+                    Таймер_мин = c.TimerMinutes, Источник = c.InheritedTimer ? "Общий" : "Профиль",
+                    Ревизия = c.PolicyRevision, Применена = c.AppliedPolicyRevision == c.PolicyRevision ? "Да" : "Нет",
+                    Ошибка = c.LastError
+                }).ToList();
+        }
+
+        private async Task LoadOverviewAsync()
+        {
+            CentralApi source = api;
+            if (source == null || loadingOverview) return;
+            loadingOverview = true;
+            try
+            {
+                var result = await Task.Run(() => new {
+                    Profiles = source.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null),
+                    Pending = source.Json<List<PendingEnrollmentSummary>>("GET", "/api/v1/admin/enrollments", null)
+                        .Count(r => r.Status == "Ожидает решения"),
+                    Open = source.Json<List<SessionSnapshot>>("GET", "/api/v1/admin/open-sessions", null).Count
+                });
+                if (source != api || IsDisposed) return;
+                overviewClients = result.Profiles;
+                var hosts = overviewClients.GroupBy(c => c.MachineName, StringComparer.OrdinalIgnoreCase).ToList();
+                int online = hosts.Count(g => g.Any(c => c.Online));
+                overviewInfo.Text = String.Format("ПК: {0}   Онлайн: {1}   Офлайн: {2}   Заявок: {3}   Открытых сессий: {4}   На {5:T}",
+                    hosts.Count, online, hosts.Count - online, result.Pending, result.Open, DateTime.Now);
+                BindOverview();
+            }
+            catch (Exception error) { if (!IsDisposed) overviewInfo.Text = "Сводка устарела. " + error.GetBaseException().Message; }
+            finally { loadingOverview = false; }
+        }
+
         private void RenderCountdown()
         {
             int elapsed = (int)snapshotAge.Elapsed.TotalSeconds;
@@ -757,6 +815,9 @@ namespace DistControl.CentralAdmin
             try
             {
                 api = new CentralApi { ServerUrl = serverText.Text.Trim() };
+                overviewClients.Clear();
+                overviewInfo.Text = "";
+                BindOverview();
                 historyRows.Clear();
                 FilterHistory();
                 sessionsGrid.Rows.Clear();
@@ -764,6 +825,7 @@ namespace DistControl.CentralAdmin
                 SaveSettings();
                 await RefreshClientsAsync();
                 if (tabs.SelectedTab == sessionsPage) await RefreshSessionsAsync();
+                if (tabs.SelectedTab == overview) await LoadOverviewAsync();
                 await RefreshEnrollmentsAsync();
                 await LoadHubsAsync(false);
                 updateStatusTimer.Start();
