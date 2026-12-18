@@ -264,6 +264,50 @@ namespace DistControl.Server
             }
         }
 
+        private static string RuleText(Dictionary<string,object> rule, string key)
+        {
+            object value;
+            return rule.TryGetValue(key, out value) ? value as string ?? "" : "";
+        }
+
+        private static IList PolicyArray(Dictionary<string,object> map, string key)
+        {
+            object value;
+            return map != null && map.TryGetValue(key, out value) && value is IList ? (IList)value : new object[0];
+        }
+
+        public List<TokenAssignment> ListAssignments()
+        {
+            var result = new List<TokenAssignment>();
+            lock (sync)
+            {
+                foreach (var client in data.Clients)
+                {
+                    var policy = json.Deserialize<Dictionary<string, object>>(client.PolicyJson);
+                    var assignments = PolicyArray(policy, "userAssignments");
+                    for (int i = 0; i < assignments.Count; i++)
+                    {
+                        var assignment = assignments[i] as Dictionary<string, object>;
+                        string principals = String.Join(", ", PolicyArray(assignment, "users").OfType<string>()
+                            .Concat(PolicyArray(assignment, "groups").OfType<string>().Select(g => "Группа " + g)));
+                        var rules = PolicyArray(assignment, "allowedDevices");
+                        for (int j = 0; j < rules.Count; j++)
+                        {
+                            var rule = rules[j] as Dictionary<string, object>;
+                            if (rule == null) continue;
+                            result.Add(new TokenAssignment {
+                                ClientId = client.Id, Revision = client.PolicyRevision, Machine = client.MachineName,
+                                Profile = client.UserName, Principals = principals, AssignmentIndex = i, RuleIndex = j,
+                                Endpoint = RuleText(rule, "endpoint"), Model = RuleText(rule, "product"),
+                                Serial = RuleText(rule, "serial"), Nickname = RuleText(rule, "nickname"), Vpn = RuleText(rule, "vpnProfile")
+                            });
+                        }
+                    }
+                }
+            }
+            return result.OrderBy(x => x.Nickname).ThenBy(x => x.Endpoint).ToList();
+        }
+
         public string CreateBackup(string actor)
         {
             string directory = Path.GetDirectoryName(dataPath);

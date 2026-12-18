@@ -45,6 +45,13 @@ namespace DistControl.CentralAdmin
         public int? TimerRemainingSeconds = null;
     }
 
+    public sealed class TokenAssignment
+    {
+        public string ClientId = "", Revision = "", Machine = "", Profile = "", Principals = "";
+        public string Endpoint = "", Model = "", Serial = "", Nickname = "", Vpn = "";
+        public int AssignmentIndex, RuleIndex;
+    }
+
     public sealed class TimerSettings
     {
         public int Minutes = 20;
@@ -417,6 +424,7 @@ namespace DistControl.CentralAdmin
             sessionsPage.Controls.Add(actions);
             tabs.TabPages.Add(sessionsPage);
             tabs.TabPages.Add(BuildHistoryPage());
+            tabs.TabPages.Add(BuildAssignmentsPage());
             var summary = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
             overviewFilter.Items.AddRange(new object[] { "Все профили", "На связи", "Нет связи", "С ошибками", "Ждут политику" });
             overviewFilter.SelectedIndex = 0;
@@ -866,6 +874,8 @@ namespace DistControl.CentralAdmin
                 overviewClients.Clear();
                 overviewInfo.Text = "";
                 BindOverview();
+                assignments.Clear();
+                FilterAssignments();
                 historyRows.Clear();
                 FilterHistory();
                 sessionsGrid.Rows.Clear();

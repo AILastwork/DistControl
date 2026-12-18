@@ -32,9 +32,11 @@ namespace DistControl.CentralAdmin
                 ShowCheckBox = true, Checked = false };
         }
 
+        private readonly TabPage historyPage = new TabPage("Общий журнал");
+
         private TabPage BuildHistoryPage()
         {
-            var page = new TabPage("Общий журнал");
+            var page = historyPage;
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
             var load = new Button { Text = "Загрузить", AutoSize = true };
             var export = new Button { Text = "Excel", AutoSize = true };
@@ -86,7 +88,7 @@ namespace DistControl.CentralAdmin
             {
                 if (historyFrom.Checked && row.LocalDate < historyFrom.Value.Date) continue;
                 if (historyTo.Checked && row.LocalDate > historyTo.Value.Date) continue;
-                if (search.Length > 0 && !row.Values.Any(v => (v ?? "").IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
+                if (search.Length > 0 && !String.Equals(row.Values[4] + "." + row.Values[5], search, StringComparison.OrdinalIgnoreCase) && !row.Values.Any(v => (v ?? "").IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 historyGrid.Rows.Add(row.Values);
             }
             SetOperationResult("Общий журнал: " + historyGrid.Rows.Count + " из " + historyRows.Count);

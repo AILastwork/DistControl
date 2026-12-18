@@ -93,9 +93,11 @@ internal static class ServerScenarios
         Reject<UnauthorizedAccessException>(() => store.GetPolicy(a.ClientId, b.ClientToken));
         var change = new PolicyUpdateRequest {
             ExpectedRevision = before.Revision, Actor = Admin,
-            PolicyJson = "{\"vpnProfiles\":[],\"userAssignments\":[{\"users\":[\"alpha\"],\"allowedDevices\":[]}]}"
+            PolicyJson = "{\"vpnProfiles\":[],\"userAssignments\":[{\"users\":[\"alpha\"],\"allowedDevices\":[{\"endpoint\":\"HUB.1\",\"vpnProfile\":\"office\"}]}]}"
         };
         var after = store.UpdatePolicy(a.ClientId, change);
+        var rule = store.ListAssignments().Single();
+        Check(rule.Principals == "alpha" && rule.Endpoint == "HUB.1" && rule.Vpn == "office" && rule.ClientId == a.ClientId, "Wrong catalog scope");
         Check(after.Revision != before.Revision && before.Revision.Length > 0, "Policy revision not advanced");
         change.PolicyJson = before.PolicyJson;
         Reject<InvalidOperationException>(() => store.UpdatePolicy(a.ClientId, change));

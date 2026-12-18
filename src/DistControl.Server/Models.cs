@@ -263,6 +263,13 @@ namespace DistControl.Server
         public string Actor = "";
     }
 
+    public sealed class TokenAssignment
+    {
+        public string ClientId = "", Revision = "", Machine = "", Profile = "", Principals = "";
+        public string Endpoint = "", Model = "", Serial = "", Nickname = "", Vpn = "";
+        public int AssignmentIndex, RuleIndex;
+    }
+
     public sealed class TimerSettings
     {
         public int Minutes = 20;
