@@ -343,7 +343,16 @@ internal static class ServerScenarios
             upload.Invoke(worker, null);
             Check(File.ReadAllText(ack) == extend.EventId, "Agent did not acknowledge replay");
         }
-        var active = new ServerStore(root).ListOpenSessions().Single();
+        var reopened = new ServerStore(root);
+        string database = Path.Combine(root, "DistControl.db");
+        byte[] original = File.ReadAllBytes(database);
+        var at = new DateTimeOffset(2026, 1, 1, 0, 0, 15, TimeSpan.Zero);
+        for (int tick = 0; tick <= 421; tick++)
+            Check(reopened.ListOpenSessionsAt(at.AddSeconds(tick)).Single().TimerRemainingSeconds == Math.Max(0, 420 - tick),
+                "Unexpected timer countdown at second " + tick);
+        Check(reopened.ListOpenSessionsAt(at.AddMilliseconds(419999)).Single().TimerRemainingSeconds == 1, "Rounded down early");
+        Check(original.SequenceEqual(File.ReadAllBytes(database)), "Countdown rewrote SQLite");
+        var active = reopened.ListOpenSessions().Single();
         Check(active.TimerLimitMinutes == 7 && active.TimerDeadlineUtc.StartsWith("2026-01-01T00:07:15."),
             "SQLite did not retain the deadline based on the original limit and extension.");
         Console.WriteLine("SQLite timer policy, agent delivery, replay and deadline passed.");

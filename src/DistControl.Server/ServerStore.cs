@@ -336,7 +336,6 @@ namespace DistControl.Server
                 entry.EventId = eventId.ToString("D");
                 entry.SessionId = sessionId.ToString("D");
                 entry.ClientId = client.Id;
-                entry.TimerDeadlineUtc = "";
                 entry.EventUtc = eventTime.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
                 entry.ReceivedUtc = UtcNow();
                 var duplicate = data.SessionEvents.FirstOrDefault(e => e.EventId == entry.EventId);
@@ -358,7 +357,12 @@ namespace DistControl.Server
             }
         }
 
-        public List<SessionEvent> ListOpenSessions()
+        public List<OpenSession> ListOpenSessions()
+        {
+            return ListOpenSessionsAt(DateTimeOffset.UtcNow);
+        }
+
+        public List<OpenSession> ListOpenSessionsAt(DateTimeOffset now)
         {
             lock (sync)
             {
@@ -372,11 +376,14 @@ namespace DistControl.Server
                     .GroupBy(e => e.SessionId).ToDictionary(g => g.Key, g => g.OrderBy(e => e.Sequence).Last());
                 return latestStarts.Where(e => !stops.Contains(e.SessionId)).Select(start =>
                 {
-                    var view = json.Deserialize<SessionEvent>(json.Serialize(start));
+                    var view = json.Deserialize<OpenSession>(json.Serialize(start));
                     SessionEvent extend;
                     string periodStart = extensions.TryGetValue(start.SessionId, out extend) ? extend.EventUtc : start.EventUtc;
-                    view.TimerDeadlineUtc = DateTimeOffset.Parse(periodStart, System.Globalization.CultureInfo.InvariantCulture)
-                        .AddMinutes(start.TimerLimitMinutes).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+                    var deadline = DateTimeOffset.Parse(periodStart, System.Globalization.CultureInfo.InvariantCulture)
+                        .AddMinutes(start.TimerLimitMinutes);
+                    view.TimerDeadlineUtc = deadline.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+                    view.TimerRemainingSeconds = (int)Math.Max(0, Math.Min(start.TimerLimitMinutes * 60,
+                        Math.Ceiling((deadline - now).TotalSeconds)));
                     return view;
                 }).ToList();
             }

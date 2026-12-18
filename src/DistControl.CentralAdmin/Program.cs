@@ -36,6 +36,13 @@ namespace DistControl.CentralAdmin
         public int Width;
     }
 
+    public sealed class SessionSnapshot
+    {
+        public string ClientId = "", SessionId = "", Nickname = "", Model = "", HubId = "", EventUtc = "", Vpn = "";
+        public int UsbPort = 0, TimerLimitMinutes = 0;
+        public int? TimerRemainingSeconds = null;
+    }
+
     public sealed class ClientSummary
     {
         public string InstallationId = "";
@@ -258,6 +265,13 @@ namespace DistControl.CentralAdmin
         private readonly DataGridView updateClientsGrid = NewGrid();
         private readonly DataGridView logsGrid = NewGrid();
         private readonly DataGridView auditGrid = NewGrid();
+        private readonly TabPage sessionsPage = new TabPage("Активные токены");
+        private readonly DataGridView sessionsGrid = NewGrid();
+        private readonly Label sessionStatus = new Label { Dock = DockStyle.Top, Height = 26, Text = "Подключитесь к серверу" };
+        private readonly Timer countdown = new Timer { Interval = 1000 };
+        private readonly Stopwatch snapshotAge = new Stopwatch();
+        private readonly Stopwatch sessionPoll = new Stopwatch();
+        private bool loadingSessions;
         private readonly TabControl tabs = new TabControl();
         private TabPage logsPage;
         private readonly StatusStrip statusStrip = new StatusStrip();
@@ -370,6 +384,28 @@ namespace DistControl.CentralAdmin
             tabs.TabPages.Add(BuildLogsPage());
             tabs.TabPages.Add(BuildUpdatesPage());
             tabs.TabPages.Add(BuildAuditPage());
+            sessionsGrid.Columns.Add("PC", "Компьютер");
+            sessionsGrid.Columns.Add("User", "Пользователь");
+            sessionsGrid.Columns.Add("Token", "Токен");
+            sessionsGrid.Columns.Add("Hub", "Концентратор");
+            sessionsGrid.Columns.Add("Port", "Порт");
+            sessionsGrid.Columns.Add("Limit", "Лимит, мин");
+            sessionsGrid.Columns.Add("Remaining", "Осталось");
+            sessionsGrid.Columns.Add("Vpn", "VPN");
+            sessionsGrid.Columns["Remaining"].Width = 175;
+            sessionsPage.Controls.Add(sessionsGrid);
+            sessionsPage.Controls.Add(sessionStatus);
+            tabs.TabPages.Add(sessionsPage);
+            tabs.Selected += async delegate
+            {
+                countdown.Enabled = tabs.SelectedTab == sessionsPage;
+                if (countdown.Enabled) await RefreshSessionsAsync();
+            };
+            countdown.Tick += async delegate
+            {
+                RenderCountdown();
+                if (!sessionPoll.IsRunning || sessionPoll.Elapsed.TotalSeconds >= 15) await RefreshSessionsAsync();
+            };
             root.Controls.Add(tabs, 0, 2);
 
             statusLabel.Spring = true;
@@ -631,14 +667,70 @@ namespace DistControl.CentralAdmin
             finally { SetBusy(false, null); }
         }
 
+        private void RenderCountdown()
+        {
+            int elapsed = (int)snapshotAge.Elapsed.TotalSeconds;
+            foreach (DataGridViewRow row in sessionsGrid.Rows)
+            {
+                var session = (SessionSnapshot)row.Tag;
+                if (session == null) continue;
+                int? seconds = session.TimerRemainingSeconds - elapsed;
+                row.Cells["Remaining"].Value = !seconds.HasValue ? "Нет данных" :
+                    seconds <= 0 ? "Срок истёк, ждём STOP" : TimeSpan.FromSeconds(seconds.Value).ToString(@"hh\:mm\:ss");
+            }
+        }
+
+        private async Task RefreshSessionsAsync()
+        {
+            CentralApi current = api;
+            if (current == null || loadingSessions) return;
+            loadingSessions = true;
+            try
+            {
+                var sessions = await Task.Run(delegate {
+                    return current.Json<List<SessionSnapshot>>("GET", "/api/v1/admin/open-sessions", null);
+                });
+                if (IsDisposed || current != api) return;
+                var rows = sessionsGrid.Rows.Cast<DataGridViewRow>().ToDictionary(r => ((SessionSnapshot)r.Tag).SessionId);
+                foreach (var session in sessions)
+                {
+                    DataGridViewRow row;
+                    if (!rows.TryGetValue(session.SessionId, out row))
+                        row = sessionsGrid.Rows[sessionsGrid.Rows.Add()];
+                    rows.Remove(session.SessionId);
+                    var client = clients.FirstOrDefault(c => c.Id == session.ClientId);
+                    row.Tag = session;
+                    row.SetValues(client == null ? session.ClientId : client.MachineName,
+                        client == null ? "" : client.UserName, String.IsNullOrEmpty(session.Nickname) ? session.Model : session.Nickname,
+                        session.HubId, session.UsbPort, session.TimerLimitMinutes, "", session.Vpn);
+                }
+                foreach (var old in rows.Values) sessionsGrid.Rows.Remove(old);
+                snapshotAge.Restart();
+                RenderCountdown();
+                sessionStatus.Text = "Открытых сессий по журналу: " + sessions.Count + ". Обновлено " + DateTime.Now.ToString("T");
+            }
+            catch (Exception error)
+            {
+                if (!IsDisposed && current == api) sessionStatus.Text = "Данные устарели. " + error.GetBaseException().Message;
+            }
+            finally
+            {
+                loadingSessions = false;
+                if (current == api) sessionPoll.Restart();
+            }
+        }
+
         private async Task ConnectAsync()
         {
             SetBusy(true, "Подключение к серверу…");
             try
             {
                 api = new CentralApi { ServerUrl = serverText.Text.Trim() };
+                sessionsGrid.Rows.Clear();
+                sessionPoll.Reset();
                 SaveSettings();
                 await RefreshClientsAsync();
+                if (tabs.SelectedTab == sessionsPage) await RefreshSessionsAsync();
                 await RefreshEnrollmentsAsync();
                 await LoadHubsAsync(false);
                 updateStatusTimer.Start();
@@ -1747,6 +1839,7 @@ namespace DistControl.CentralAdmin
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            countdown.Dispose();
             updateStatusTimer.Stop();
             try { SaveSettings(); } catch { }
             base.OnFormClosing(e);

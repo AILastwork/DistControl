@@ -74,7 +74,7 @@ namespace DistControl.Server
         public string LastError = "";
     }
 
-    public sealed class SessionEvent
+    public class SessionEvent
     {
         public string EventId = "";
         public string SessionId = "";
@@ -90,9 +90,14 @@ namespace DistControl.Server
         public string ReceivedUtc = "";
         public long Sequence;
         public int TimerLimitMinutes = 20;
-        public string TimerDeadlineUtc = "";
         public string Vpn = "";
         public string PublicIp = "";
+    }
+
+    public sealed class OpenSession : SessionEvent
+    {
+        public string TimerDeadlineUtc = "";
+        public int TimerRemainingSeconds;
     }
 
     public sealed class CentralLogRecord
