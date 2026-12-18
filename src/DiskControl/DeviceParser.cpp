@@ -288,7 +288,8 @@ DeviceUsageInfo DeviceParser::parseUsage(const std::wstring& inUseBy, const std:
                 !shortCurrentLower.empty() &&
                 equalsIgnoreCase(shortUserName(normalizedUser), shortCurrentLower)));
 
-    usage.statusText = usage.isUsedByCurrentUser ? L"Подключён вами" : L"Занят";
+    usage.statusText = usage.isUsedByCurrentUser ? L"Подключён вами" :
+        systemUser ? L"Владелец не подтверждён" : L"Занят";
     usage.userText = displayUser;
     usage.locationText = location;
     return usage;

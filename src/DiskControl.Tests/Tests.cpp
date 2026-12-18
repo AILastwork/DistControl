@@ -1468,6 +1468,8 @@ void testUsageParsing() {
     require(compactUserUsage.locationText == L"10.14.32.148 (WRK-114)", "Workstation should stay in location.");
 
     DeviceUsageInfo systemUsage = DeviceParser::parseUsage(L"SYSTEM AT WRK-220", L"DOMAIN\\ivanov");
+    require(systemUsage.statusText == L"Владелец не подтверждён" && !systemUsage.isUsedByCurrentUser &&
+        !systemUsage.isFree, "T008: SYSTEM is not proof of ownership or release.");
     require(systemUsage.userText.empty(), "SYSTEM should not be shown as token user.");
     require(systemUsage.locationText == L"WRK-220", "SYSTEM workstation should stay in location.");
 

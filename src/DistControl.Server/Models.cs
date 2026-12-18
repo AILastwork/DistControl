@@ -8,6 +8,7 @@ namespace DistControl.Server
         public int SchemaVersion = 4;
         public List<ClientRecord> Clients = new List<ClientRecord>();
         public List<PendingEnrollmentRecord> PendingEnrollments = new List<PendingEnrollmentRecord>();
+        public List<SessionEvent> SessionEvents = new List<SessionEvent>();
         public List<CentralLogRecord> Logs = new List<CentralLogRecord>();
         public List<UpdateRecord> Updates = new List<UpdateRecord>();
         public List<AuditRecord> Audit = new List<AuditRecord>();
@@ -71,6 +72,25 @@ namespace DistControl.Server
         public string DesiredVersion = "";
         public string UpdateStatus = "";
         public string LastError = "";
+    }
+
+    public sealed class SessionEvent
+    {
+        public string EventId = "";
+        public string SessionId = "";
+        public string ClientId = "";
+        public string ProfileSid = "";
+        public string HubId = "";
+        public int UsbPort;
+        public string Nickname = "";
+        public string Model = "";
+        public string Operation = "";
+        public string Reason = "";
+        public string EventUtc = "";
+        public string ReceivedUtc = "";
+        public long Sequence;
+        public string Vpn = "";
+        public string PublicIp = "";
     }
 
     public sealed class CentralLogRecord

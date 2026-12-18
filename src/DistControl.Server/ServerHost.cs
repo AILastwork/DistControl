@@ -168,6 +168,12 @@ namespace DistControl.Server
                 WriteJson(response, 200, store.GetHubConfiguration());
                 return;
             }
+            if (action == "session-events" && parts.Length == 4 && method == "POST")
+            {
+                bool added = store.AppendSessionEvent(clientId, token, ReadJson<SessionEvent>(request));
+                WriteJson(response, 200, new { accepted = added });
+                return;
+            }
             if (action == "logs" && method == "POST")
             {
                 int added = store.AppendLogs(clientId, token, ReadJson<LogUploadRequest>(request));
@@ -273,6 +279,11 @@ namespace DistControl.Server
                 int limit;
                 if (!Int32.TryParse(Query(request, "limit"), out limit)) limit = 500;
                 WriteJson(response, 200, store.ListLogs(Query(request, "clientId"), limit));
+                return;
+            }
+            if (parts.Length == 4 && parts[3] == "open-sessions" && method == "GET")
+            {
+                WriteJson(response, 200, store.ListOpenSessions());
                 return;
             }
             if (parts.Length == 4 && parts[3] == "audit" && method == "GET")

@@ -202,12 +202,54 @@ internal static class ServerScenarios
         Console.WriteLine("A02: registration identity is bound to the approved installation and profile");
     }
 
+    private static SessionEvent Session(string sid, string session, long sequence, string operation, int seconds)
+    {
+        return new SessionEvent {
+            EventId = Guid.NewGuid().ToString("D"), SessionId = session, ProfileSid = sid,
+            HubId = "test-hub", UsbPort = 42, Operation = operation, Sequence = sequence,
+            EventUtc = new DateTimeOffset(2026, 1, 1, 0, 0, seconds, TimeSpan.Zero).ToString("o"),
+            Nickname = "test-token", Model = "test-model", Vpn = "test-vpn", PublicIp = "unknown"
+        };
+    }
+
+    private static void SessionJournal(string root)
+    {
+        var store = new ServerStore(root);
+        var a = Register(store, "PC1", "alpha");
+        var b = Register(store, "PC2", "beta");
+        string sid = store.ListClients().Single(c => c.Id == a.ClientId).ProfileSid;
+        string previous = Guid.NewGuid().ToString("D");
+        string current = Guid.NewGuid().ToString("D");
+        var start = Session(sid, previous, 1, "start", 1);
+        Check(store.AppendSessionEvent(a.ClientId, a.ClientToken, start), "Initial event rejected");
+        Check(!store.AppendSessionEvent(a.ClientId, a.ClientToken, start), "Replay persisted twice");
+        var next = Session(sid, current, 1, "start", 5);
+        next.ClientId = b.ClientId;
+        store.AppendSessionEvent(a.ClientId, a.ClientToken, next);
+        Reject<InvalidOperationException>(() => store.AppendSessionEvent(b.ClientId, b.ClientToken, next));
+        var oldStop = Session(sid, previous, 2, "stop", 10);
+        Check(store.AppendSessionEvent(a.ClientId, a.ClientToken, oldStop), "Delayed stop lost");
+        store = new ServerStore(root);
+        Check(!store.AppendSessionEvent(a.ClientId, a.ClientToken, oldStop), "Replay after restart persisted twice");
+        var active = store.ListOpenSessions().Single();
+        Check(active.SessionId == current && active.ClientId == a.ClientId &&
+              active.ProfileSid == sid && active.ReceivedUtc.Length > 0 && active.EventUtc == next.EventUtc,
+              "Delayed stop cleared the current session or event attribution changed");
+        var deferred = Guid.NewGuid().ToString("D");
+        store.AppendSessionEvent(a.ClientId, a.ClientToken, Session(sid, deferred, 2, "stop", 13));
+        Check(store.ListOpenSessions().Single().SessionId == current, "Stop without start created a session");
+        store.AppendSessionEvent(a.ClientId, a.ClientToken, Session(sid, deferred, 1, "start", 12));
+        Check(store.ListOpenSessions().Count == 0, "Reordered stop revived an old session");
+        Console.WriteLine("T007: persistent replay protection and reordered events");
+    }
+
     public static void Main()
     {
         var root = Path.Combine(Path.GetTempPath(), "dc-test-" + Guid.NewGuid().ToString("N"));
         try
         {
             CheckEnrollmentIdentity(Path.Combine(root, "identity"));
+            SessionJournal(Path.Combine(root, "sessions"));
             var store = new ServerStore(root);
             var a = Register(store, "PC1", "alpha");
             var b = Register(store, "PC1", "beta");

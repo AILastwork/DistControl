@@ -300,6 +300,64 @@ namespace DistControl.Server
             }
         }
 
+        public bool AppendSessionEvent(string clientId, string token, SessionEvent entry)
+        {
+            lock (sync)
+            {
+                var client = RequireClientLocked(clientId, token);
+                if (String.IsNullOrEmpty(client.ProfileSid))
+                    throw new InvalidOperationException("События сеанса требуют регистрации с SID профиля.");
+                if (entry == null || entry.ProfileSid != client.ProfileSid)
+                    throw new UnauthorizedAccessException("SID события не совпадает с регистрацией.");
+                Guid eventId, sessionId;
+                DateTimeOffset eventTime;
+                if (!Guid.TryParse(entry.EventId, out eventId) || eventId == Guid.Empty ||
+                    !Guid.TryParse(entry.SessionId, out sessionId) || sessionId == Guid.Empty ||
+                    !DateTimeOffset.TryParseExact(entry.EventUtc, "o", System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out eventTime) || eventTime.Offset != TimeSpan.Zero ||
+                    entry.UsbPort <= 0 || String.IsNullOrWhiteSpace(entry.HubId) || entry.HubId.Length > 255 ||
+                    (entry.Operation != "start" && entry.Operation != "extend" && entry.Operation != "stop") ||
+                    (entry.Operation == "start" ? entry.Sequence != 1 : entry.Sequence <= 1))
+                    throw new InvalidDataException("Недопустимое событие сеанса.");
+                entry.EventId = eventId.ToString("D");
+                entry.SessionId = sessionId.ToString("D");
+                entry.ClientId = client.Id;
+                entry.EventUtc = eventTime.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+                entry.ReceivedUtc = UtcNow();
+                var duplicate = data.SessionEvents.FirstOrDefault(e => e.EventId == entry.EventId);
+                if (duplicate != null)
+                {
+                    entry.ReceivedUtc = duplicate.ReceivedUtc;
+                    if (json.Serialize(entry) != json.Serialize(duplicate))
+                        throw new InvalidOperationException("Идентификатор события уже использован.");
+                    return false;
+                }
+
+                var session = data.SessionEvents.Where(e => e.SessionId == entry.SessionId).ToList();
+                if (session.Any(e => e.ClientId != entry.ClientId || e.ProfileSid != entry.ProfileSid ||
+                    e.HubId != entry.HubId || e.UsbPort != entry.UsbPort || e.Sequence == entry.Sequence))
+                    throw new InvalidOperationException("Событие конфликтует с ранее сохранённым сеансом.");
+                data.SessionEvents.Add(json.Deserialize<SessionEvent>(json.Serialize(entry)));
+                SaveLocked();
+                return true;
+            }
+        }
+
+        public List<SessionEvent> ListOpenSessions()
+        {
+            lock (sync)
+            {
+                // A newer start supersedes an older session on the same port
+                // for this registration. Closing it must not revive the older one.
+                var latestStarts = data.SessionEvents.Where(e => e.Operation == "start")
+                    .GroupBy(e => new { e.ClientId, e.HubId, e.UsbPort })
+                    .Select(g => g.OrderBy(e => e.EventUtc, StringComparer.Ordinal).Last());
+                var stops = new HashSet<string>(data.SessionEvents.Where(e => e.Operation == "stop").Select(e => e.SessionId));
+                return latestStarts.Where(e => !stops.Contains(e.SessionId))
+                    .Select(e => json.Deserialize<SessionEvent>(json.Serialize(e))).ToList();
+            }
+        }
+
         public int AppendLogs(string clientId, string token, LogUploadRequest request)
         {
             lock (sync)

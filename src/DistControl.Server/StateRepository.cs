@@ -57,11 +57,14 @@ namespace DistControl.Server
             using (var db = new LocalDatabase(path))
             {
                 db.Execute("BEGIN");
-                if (db.Scalar("PRAGMA user_version") != "1" || db.Scalar("PRAGMA quick_check") != "ok" ||
+                string version = db.Scalar("PRAGMA user_version");
+                if ((version != "1" && version != "2") || db.Scalar("PRAGMA quick_check") != "ok" ||
                     db.Query("PRAGMA foreign_key_check").Any())
                     throw new InvalidDataException("Unsupported or damaged DistControl.db.");
                 generation = db.Scalar("SELECT generation FROM state");
                 committed = Read(db);
+                if (committed.ContainsKey("SessionEvents") != (version == "2"))
+                    throw new InvalidDataException("Inconsistent database schema version.");
                 var result = Restore();
                 Validate(result);
                 TrackHistory(result);
@@ -73,7 +76,7 @@ namespace DistControl.Server
         private static void Validate(ServerData value)
         {
             if (value.Clients == null || value.PendingEnrollments == null || value.Hubs == null ||
-                value.Commands == null || value.Audit == null || value.Logs == null || value.Updates == null)
+                value.SessionEvents == null || value.Commands == null || value.Audit == null || value.Logs == null || value.Updates == null)
                 throw new InvalidDataException("Missing server data collection.");
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var client in value.Clients)
@@ -95,7 +98,7 @@ namespace DistControl.Server
                 using (var db = new LocalDatabase(temporary))
                 {
                     db.Execute("BEGIN IMMEDIATE");
-                    db.Execute("PRAGMA user_version=1");
+                    db.Execute("PRAGMA user_version=2");
                     db.Execute("CREATE TABLE state(id INTEGER PRIMARY KEY CHECK(id=1), generation TEXT NOT NULL)");
                     db.Execute("INSERT INTO state VALUES(1,?)", Guid.NewGuid().ToString("N"));
                     db.Execute("CREATE TABLE collections(name TEXT PRIMARY KEY, size INTEGER NOT NULL CHECK(size>=0))");
@@ -122,8 +125,9 @@ namespace DistControl.Server
         {
             return new Dictionary<string, string[]> {
                 { "Clients", Serialize(value.Clients) }, { "PendingEnrollments", Serialize(value.PendingEnrollments) },
-                { "Logs", History("Logs", value.Logs) }, { "Updates", Serialize(value.Updates) },
-                { "Audit", History("Audit", value.Audit) }, { "Commands", Serialize(value.Commands) },
+                { "SessionEvents", History("SessionEvents", value.SessionEvents, firstSessionEvent) },
+                { "Logs", History("Logs", value.Logs, firstLog) }, { "Updates", Serialize(value.Updates) },
+                { "Audit", History("Audit", value.Audit, firstAudit) }, { "Commands", Serialize(value.Commands) },
                 { "Hubs", new [] { json.Serialize(value.Hubs) } }
             };
         }
@@ -132,16 +136,17 @@ namespace DistControl.Server
         // are trimmed. Reuse unchanged prefixes on every heartbeat.
         private CentralLogRecord firstLog;
         private AuditRecord firstAudit;
+        private SessionEvent firstSessionEvent;
 
         private void TrackHistory(ServerData data)
         {
             firstLog = data.Logs.FirstOrDefault();
             firstAudit = data.Audit.FirstOrDefault();
+            firstSessionEvent = data.SessionEvents.FirstOrDefault();
         }
 
-        private string[] History<T>(string name, List<T> items) where T : class
+        private string[] History<T>(string name, List<T> items, T first) where T : class
         {
-            object first = name == "Logs" ? (object)firstLog : firstAudit;
             if (committed == null || first == null || !Object.ReferenceEquals(first, items.FirstOrDefault()))
                 return Serialize(items);
             string[] previous = committed[name];
@@ -167,7 +172,7 @@ namespace DistControl.Server
                     throw new InvalidDataException("Collection size mismatch: " + name);
                 rows.Add(name, items);
             }
-            if (rows.Count != 7) throw new InvalidDataException("Incomplete database schema.");
+            if (rows.Count != (rows.ContainsKey("SessionEvents") ? 8 : 7)) throw new InvalidDataException("Incomplete database schema.");
             return rows;
         }
 
@@ -176,6 +181,9 @@ namespace DistControl.Server
             return new ServerData {
                 Clients = committed["Clients"].Select(json.Deserialize<ClientRecord>).ToList(),
                 PendingEnrollments = committed["PendingEnrollments"].Select(json.Deserialize<PendingEnrollmentRecord>).ToList(),
+                SessionEvents = committed.ContainsKey("SessionEvents")
+                    ? committed["SessionEvents"].Select(json.Deserialize<SessionEvent>).ToList()
+                    : new List<SessionEvent>(),
                 Logs = committed["Logs"].Select(json.Deserialize<CentralLogRecord>).ToList(),
                 Updates = committed["Updates"].Select(json.Deserialize<UpdateRecord>).ToList(),
                 Audit = committed["Audit"].Select(json.Deserialize<AuditRecord>).ToList(),
@@ -204,7 +212,13 @@ namespace DistControl.Server
                     throw new IOException("DistControl.db was changed by another writer. Restart the service.");
                 foreach (var pair in next)
                 {
-                    string[] previous = committed[pair.Key];
+                    string[] previous;
+                    if (!committed.TryGetValue(pair.Key, out previous))
+                    {
+                        db.Execute("INSERT INTO collections VALUES(?,0)", pair.Key);
+                        db.Execute("PRAGMA user_version=2");
+                        previous = new string[0];
+                    }
                     if (Object.ReferenceEquals(previous, pair.Value)) continue;
                     WriteRows(db, pair.Key, previous, pair.Value);
                     if (previous.Length != pair.Value.Length)
