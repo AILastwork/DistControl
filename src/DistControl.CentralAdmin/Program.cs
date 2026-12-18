@@ -454,6 +454,9 @@ namespace DistControl.CentralAdmin
                 finally { backup.Enabled = true; }
             };
             settings.Controls.Add(backup);
+            var schedule = new Button { Left = 16, Top = 120, Width = 260, Height = 38, Text = "Расписание резервных копий…" };
+            schedule.Click += async delegate { await EditBackupScheduleAsync(); };
+            settings.Controls.Add(schedule);
             tabs.TabPages.Add(settings);
             tabs.Selected += async delegate
             {
@@ -725,6 +728,33 @@ namespace DistControl.CentralAdmin
             }
             catch (Exception error) { ShowError(error); }
             finally { SetBusy(false, null); }
+        }
+
+        private async Task EditBackupScheduleAsync()
+        {
+            CentralApi source = api;
+            if (source == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+            const string route = "/api/v1/admin/backup-schedule";
+            try
+            {
+                var current = await Task.Run(() => source.Json<Dictionary<string,int>>("GET", route, null));
+                if (IsDisposed || source != api) return;
+                using (var dialog = new Form { Text = "Автоматические копии", Width = 480, Height = 215,
+                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog })
+                {
+                    var interval = new NumericUpDown { Left = 16, Top = 78, Width = 100, Maximum = 168, Value = current["hours"] };
+                    dialog.Controls.AddRange(new Control[] {
+                        new Label { Left = 16, Top = 12, Width = 425, Height = 62,
+                            Text = "Интервал в часах (0 — выключить). Сервер сохранит базу и пакеты в папке backups. После успешной автокопии удаляются автоматические копии старше 30 дней." },
+                        interval, new Button { Left = 225, Top = 116, Width = 110, Text = "Сохранить", DialogResult = DialogResult.OK },
+                        new Button { Left = 344, Top = 116, Width = 90, Text = "Отмена", DialogResult = DialogResult.Cancel } });
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    int hours = (int)interval.Value;
+                    await Task.Run(() => source.Json<object>("PUT", route, new { hours }));
+                    SetOperationResult(hours == 0 ? "Автокопирование отключено." : "Интервал резервных копий, ч: " + hours);
+                }
+            }
+            catch (Exception error) { ShowError(error); }
         }
 
         private void BindOverview()

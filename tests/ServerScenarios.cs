@@ -373,6 +373,12 @@ internal static class ServerScenarios
         Check(original.SequenceEqual(File.ReadAllBytes(database)), "Countdown rewrote SQLite");
         byte[] package = new byte[] { 1, 2, 3 };
         var published = reopened.PublishUpdate("1.2.3", package, "", Admin);
+        Check(reopened.BackupHours() == 0, "Backup schedule must be opt-in");
+        reopened.SetBackupHours(4, Admin);
+        reopened.BackupIfDue();
+        reopened.BackupIfDue();
+        Check(Directory.GetDirectories(Path.Combine(root, "backups"), "auto-*").Length == 1, "Duplicate scheduled snapshot");
+        reopened.SetBackupHours(0, Admin);
         var snapshot = reopened.CreateBackup(Admin);
         Check(File.ReadAllBytes(Path.Combine(snapshot, "packages", published.FileName)).SequenceEqual(package), "Missing backup package");
         var restored = new ServerStore(snapshot);

@@ -308,12 +308,62 @@ namespace DistControl.Server
             return result.OrderBy(x => x.Nickname).ThenBy(x => x.Endpoint).ToList();
         }
 
-        public string CreateBackup(string actor)
+        private string SchedulePath { get { return Path.Combine(Path.GetDirectoryName(dataPath), "backup-hours.txt"); } }
+
+        public int BackupHours()
+        {
+            lock (sync)
+            {
+                if (!File.Exists(SchedulePath)) return 0;
+                int hours;
+                if (!Int32.TryParse(File.ReadAllText(SchedulePath), out hours) || hours < 0 || hours > 168)
+                    throw new InvalidDataException("Повреждено расписание резервного копирования.");
+                return hours;
+            }
+        }
+
+        public void SetBackupHours(int hours, string actor)
+        {
+            if (hours < 0 || hours > 168) throw new InvalidDataException("Интервал должен быть от 0 до 168 часов.");
+            lock (sync)
+            {
+                int previous = BackupHours();
+                if (previous == hours) return;
+                AtomicWrite(SchedulePath, Encoding.UTF8.GetBytes(hours.ToString()));
+                try
+                {
+                    AddAudit(actor, "BACKUP_SCHEDULE", "GLOBAL", previous + " -> " + hours);
+                    SaveLocked();
+                }
+                catch { AtomicWrite(SchedulePath, Encoding.UTF8.GetBytes(previous.ToString())); throw; }
+            }
+        }
+
+        public void BackupIfDue()
+        {
+            lock (sync)
+            {
+                int hours = BackupHours();
+                if (hours == 0) return;
+                string root = Path.Combine(Path.GetDirectoryName(dataPath), "backups");
+                Directory.CreateDirectory(root);
+                var existing = new DirectoryInfo(root).GetDirectories("auto-*")
+                    .Where(d => System.Text.RegularExpressions.Regex.IsMatch(d.Name, @"^auto-[0-9]{8}-[0-9]{6}-[a-f0-9]{32}$") &&
+                        (d.Attributes & FileAttributes.ReparsePoint) == 0 && File.Exists(Path.Combine(d.FullName, "SHA256SUMS.txt")))
+                    .ToList();
+                if (existing.Any(d => d.CreationTimeUtc.AddHours(hours) > DateTime.UtcNow)) return;
+                CreateBackup("SYSTEM", true);
+                foreach (var old in existing.Where(d => d.CreationTimeUtc < DateTime.UtcNow.AddDays(-30)))
+                    old.Delete(true);
+            }
+        }
+
+        public string CreateBackup(string actor, bool automatic = false)
         {
             string directory = Path.GetDirectoryName(dataPath);
             string backups = Path.Combine(directory, "backups");
             Directory.CreateDirectory(backups);
-            string name = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N");
+            string name = (automatic ? "auto-" : "") + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N");
             string temporary = Path.Combine(backups, name + ".partial");
             string ready = Path.Combine(backups, name);
             string packages = Path.Combine(temporary, "packages");
@@ -327,6 +377,12 @@ namespace DistControl.Server
                     using (var source = new LocalDatabase(Path.Combine(directory, "DistControl.db")))
                         source.Snapshot(database);
                     manifest.Add(FileHash(database) + "  DistControl.db");
+                    if (File.Exists(SchedulePath))
+                    {
+                        string schedule = Path.Combine(temporary, "backup-hours.txt");
+                        File.Copy(SchedulePath, schedule);
+                        manifest.Add(FileHash(schedule) + "  backup-hours.txt");
+                    }
                     foreach (var package in data.Updates)
                     {
                         if (Path.GetFileName(package.FileName) != package.FileName)

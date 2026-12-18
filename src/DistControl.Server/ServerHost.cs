@@ -36,11 +36,15 @@ namespace DistControl.Server
         private HttpListener listener;
         private Thread acceptThread;
         private volatile bool stopping;
+        private Timer backups;
+        private int checkingBackup;
+        private readonly string backupLog;
 
         public ServerHost(string prefix, string dataDirectory)
         {
             this.prefix = prefix;
             store = new ServerStore(dataDirectory);
+            backupLog = Path.Combine(dataDirectory, "server-error.log");
         }
 
         public void Start()
@@ -58,11 +62,24 @@ namespace DistControl.Server
             listener.Start();
             acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "DistControl server API" };
             acceptThread.Start();
+            backups = new Timer(delegate
+            {
+                if (stopping || Interlocked.Exchange(ref checkingBackup, 1) != 0) return;
+                try { store.BackupIfDue(); }
+                catch (Exception error)
+                {
+                    try { File.AppendAllText(backupLog, DateTime.UtcNow.ToString("o") + " backup: " + error.Message + Environment.NewLine); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                finally { Interlocked.Exchange(ref checkingBackup, 0); }
+            }, null, 30000, 60000);
         }
 
         public void Stop()
         {
             stopping = true;
+            if (backups != null) backups.Dispose();
             try { if (listener != null) listener.Close(); } catch { }
             if (acceptThread != null && acceptThread.IsAlive) acceptThread.Join(5000);
         }
@@ -242,6 +259,13 @@ namespace DistControl.Server
             if (parts.Length == 4 && parts[3] == "token-assignments" && method == "GET")
             {
                 WriteJson(response, 200, store.ListAssignments());
+                return;
+            }
+            if (parts.Length == 4 && parts[3] == "backup-schedule")
+            {
+                if (method == "PUT") store.SetBackupHours(ReadJson<Dictionary<string, int>>(request)["hours"], request.AuthenticatedUser);
+                else if (method != "GET") { WriteError(response, 405, "Метод не поддерживается."); return; }
+                WriteJson(response, 200, new { hours = store.BackupHours() });
                 return;
             }
             if (parts.Length == 4 && parts[3] == "backup" && method == "POST")
