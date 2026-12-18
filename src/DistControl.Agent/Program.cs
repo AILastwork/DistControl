@@ -15,8 +15,8 @@ using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("DistControl Central Agent")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.9.0.1")]
-[assembly: AssemblyFileVersion("0.9.0.1")]
+[assembly: AssemblyVersion("0.9.0.2")]
+[assembly: AssemblyFileVersion("0.9.0.2")]
 
 namespace DistControl.Agent
 {
@@ -144,6 +144,7 @@ namespace DistControl.Agent
     internal sealed class AgentWorker
     {
         private readonly string configPath;
+        private string activeServerUrl;
         private readonly string logPath;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
         private AgentConfig config;
@@ -176,7 +177,19 @@ namespace DistControl.Agent
         public void RunOnce()
         {
             if (config == null) Initialize();
-            if (String.IsNullOrWhiteSpace(config.ServerUrl))
+            string managed = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL", EnvironmentVariableTarget.Machine);
+            activeServerUrl = String.IsNullOrWhiteSpace(managed) ? config.ServerUrl : managed.Trim();
+            Uri endpoint;
+            if (!String.IsNullOrWhiteSpace(managed) &&
+                (!Uri.TryCreate(activeServerUrl, UriKind.Absolute, out endpoint) ||
+                 (endpoint.Scheme != "http" && endpoint.Scheme != "https") ||
+                 endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 ||
+                 endpoint.AbsolutePath != "/" || endpoint.IsLoopback))
+            {
+                Log("Некорректный адрес сервера в системной переменной DISTCONTROL_SERVER_URL.");
+                return;
+            }
+            if (String.IsNullOrWhiteSpace(activeServerUrl))
             {
                 if (!missingServerWasLogged)
                 {
@@ -200,7 +213,7 @@ namespace DistControl.Agent
             }
             catch (Exception error)
             {
-                if (IsUnauthorized(error) && !String.IsNullOrWhiteSpace(config.ClientId))
+                if (String.IsNullOrWhiteSpace(managed) && IsUnauthorized(error) && !String.IsNullOrWhiteSpace(config.ClientId))
                 {
                     ResetEnrollment();
                     lastError = "Регистрация компьютера отозвана на сервере. Агент отправит новую заявку.";
@@ -828,7 +841,8 @@ namespace DistControl.Agent
 
         private HttpWebRequest CreateRequest(string method, string path, bool authenticated)
         {
-            Uri baseUri = new Uri(config.ServerUrl.EndsWith("/") ? config.ServerUrl : config.ServerUrl + "/");
+            string address = activeServerUrl ?? config.ServerUrl;
+            Uri baseUri = new Uri(address.EndsWith("/") ? address : address + "/");
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(new Uri(baseUri, path.TrimStart('/')));
             request.Method = method;
             request.Timeout = 20000;

@@ -23,8 +23,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("DistControl")]
 [assembly: AssemblyProduct("DistControl")]
 [assembly: AssemblyCopyright("Copyright 2026")]
-[assembly: AssemblyVersion("0.9.0.1")]
-[assembly: AssemblyFileVersion("0.9.0.1")]
+[assembly: AssemblyVersion("0.9.0.2")]
+[assembly: AssemblyFileVersion("0.9.0.2")]
 [assembly: ComVisible(false)]
 
 internal static class SetupBootstrapper
@@ -297,7 +297,20 @@ internal static class SetupBootstrapper
 #else
             if (!silentMsiInstall)
             {
-                int role = ChooseRole();
+                string msi = Path.Combine(tempRoot, "DistControl-Client.msi");
+                string update = Path.Combine(tempRoot, "DistControl-Update.zip");
+                int role = ChooseRole(File.Exists(msi) && File.Exists(update));
+                if (role == 3 || role == 4)
+                {
+                    string source = role == 3 ? msi : update;
+                    using (SaveFileDialog dialog = new SaveFileDialog())
+                    {
+                        dialog.FileName = Path.GetFileName(source);
+                        dialog.Filter = role == 3 ? "Windows Installer (*.msi)|*.msi" : "ZIP (*.zip)|*.zip";
+                        if (dialog.ShowDialog() == DialogResult.OK) File.Copy(source, dialog.FileName, true);
+                    }
+                    return 0;
+                }
                 if (role < 0) return 0;
                 if (role == 1)
                 {
@@ -665,16 +678,17 @@ internal static class SetupBootstrapper
         }
     }
 
-    private static int ChooseRole()
+    private static int ChooseRole(bool packages)
     {
-        using (Form form = new Form { Text = "Установка DistControl", ClientSize = new System.Drawing.Size(435, 225),
+        using (Form form = new Form { Text = "Установка DistControl", ClientSize = new System.Drawing.Size(435, packages ? 325 : 225),
             StartPosition = FormStartPosition.CenterScreen, FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false })
         {
             int selected = -1;
-            form.Controls.Add(new Label { Left = 20, Top = 18, Width = 390, Text = "Что установить на этот компьютер?" });
-            string[] names = { "Клиент для работы с токенами", "Сервер центрального управления", "Центральная админка" };
-            for (int i = 0; i < names.Length; ++i)
+            form.Controls.Add(new Label { Left = 20, Top = 18, Width = 390, Text = "Выберите действие" });
+            string[] names = { "Клиент для работы с токенами", "Сервер центрального управления", "Консоль администратора",
+                "Сохранить MSI для установки клиента", "Сохранить ZIP обновления клиентов" };
+            for (int i = 0; i < (packages ? names.Length : 3); ++i)
             {
                 int index = i;
                 Button button = new Button { Left = 20, Top = 45 + i * 51, Width = 395, Height = 43, Text = names[i] };
@@ -1319,6 +1333,8 @@ internal static class SetupBootstrapper
 
     private static string DefaultServerUrlValue()
     {
+        string managed = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL", EnvironmentVariableTarget.Machine);
+        if (!String.IsNullOrWhiteSpace(managed)) return managed.Trim();
         string configuredUrl = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL");
         return string.IsNullOrWhiteSpace(configuredUrl)
             ? SetupDefaults.ServerUrl

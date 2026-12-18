@@ -11,8 +11,8 @@ using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("DistControl Updater")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.9.0.1")]
-[assembly: AssemblyFileVersion("0.9.0.1")]
+[assembly: AssemblyVersion("0.9.0.2")]
+[assembly: AssemblyFileVersion("0.9.0.2")]
 
 namespace DistControl.Updater
 {

@@ -18,8 +18,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("DistControl Central Admin")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.9.0.1")]
-[assembly: AssemblyFileVersion("0.9.0.1")]
+[assembly: AssemblyVersion("0.9.0.2")]
+[assembly: AssemblyFileVersion("0.9.0.2")]
 
 namespace DistControl.CentralAdmin
 {
@@ -295,6 +295,8 @@ namespace DistControl.CentralAdmin
             legacySettingsPath = Path.Combine(localAppData, "DistControl", "central-admin.json");
             BuildUi();
             LoadSettings();
+            string managedServer = Environment.GetEnvironmentVariable("DISTCONTROL_SERVER_URL", EnvironmentVariableTarget.Machine);
+            if (!String.IsNullOrWhiteSpace(managedServer)) serverText.Text = managedServer.Trim();
             updateStatusTimer.Interval = 3000;
             updateStatusTimer.Tick += async delegate
             {

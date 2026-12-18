@@ -3,6 +3,8 @@
 param(
     [switch]$SkipBuild,
     [switch]$BootstrapOnly,
+    [switch]$Unified,
+    [string]$MsiVersion = "0.9.0",
     [switch]$SkipSetupExe,
     [switch]$VersionedSetup,
     [string]$CertificateThumbprint,
@@ -251,6 +253,16 @@ function Invoke-CodeSigning([string[]]$Files) {
     }
 }
 
+if ($Unified) {
+    if ($BootstrapOnly -or $SkipSetupExe -or $VersionedSetup) { throw "Unified requires a full setup build." }
+    if ($CertificatePath -or $CertificateThumbprint) { throw "Unified MSI signing must be configured separately." }
+    & (Join-Path $PSScriptRoot "Build-MsiPackage.ps1") -Version $MsiVersion -SkipBuild:$SkipBuild -DefaultServerUrl $DefaultServerUrl -DefaultUsageStateDirectory $DefaultUsageStateDirectory
+    $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $ReleaseDir 'DistControl.exe')).FileVersion
+    & (Join-Path $Root "tools\Build-ClientUpdatePackage.ps1") -Version $version
+    $SkipBuild = $true
+    $SetupExePath = Join-Path $DistDir "DistControl-Unified-$version.exe"
+}
+
 if (-not $SkipBuild) {
     & (Join-Path $Root "build-vs.cmd") Release
     if ($LASTEXITCODE -ne 0) {
@@ -323,6 +335,10 @@ foreach ($relative in @(
     Copy-IntoStage $relative
 }
 
+if ($Unified) {
+    Copy-IntoStageAs (Join-Path $DistDir "DistControl-Client-$MsiVersion.msi") 'DistControl-Client.msi'
+    Copy-IntoStageAs (Join-Path $DistDir "DistControl-Update-$version.zip") 'DistControl-Update.zip'
+}
 if (Test-Path -LiteralPath $ZipPath) {
     Remove-Item -LiteralPath $ZipPath -Force
 }
