@@ -36,6 +36,11 @@ internal static class ConsoleGrid
                 grid.Columns[2].DisplayIndex = 0;
             }
             grid.CurrentCell = grid.Rows[91].Cells[1];
+            form.Show();
+            Application.DoEvents();
+            grid.HorizontalScrollingOffset = 250;
+            int horizontal = grid.HorizontalScrollingOffset;
+            int firstRow = grid.FirstDisplayedScrollingRowIndex;
             for (int i = 0; i < 3; ++i)
             {
                 clients.Reverse();
@@ -46,6 +51,8 @@ internal static class ConsoleGrid
                     throw new Exception("T041: editor target changed on refresh");
                 if (grid.Columns[1].Width != 213 || grid.Columns[2].DisplayIndex != 0 || form.UseWaitCursor)
                     throw new Exception("T049: column layout or idle cursor changed");
+                if (grid.HorizontalScrollingOffset != horizontal || grid.FirstDisplayedScrollingRowIndex != firstRow)
+                    throw new Exception("T049: viewport moved during refresh");
             }
             if (!reopen) Invoke(form, "SaveSettings");
         }

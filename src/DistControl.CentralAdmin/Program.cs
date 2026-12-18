@@ -626,6 +626,8 @@ namespace DistControl.CentralAdmin
 
         private void BindClientsGrid()
         {
+            int horizontal = clientsGrid.HorizontalScrollingOffset;
+            int firstRow = clientsGrid.FirstDisplayedScrollingRowIndex;
             CaptureGridLayout(clientsGrid, "clients");
             string selectedId = clientsGrid.CurrentRow != null && clientsGrid.Columns.Contains("Id")
                 ? Convert.ToString(clientsGrid.CurrentRow.Cells["Id"].Value) : "";
@@ -663,6 +665,9 @@ namespace DistControl.CentralAdmin
                         break;
                     }
             }
+            if (firstRow >= 0 && firstRow < clientsGrid.Rows.Count)
+                clientsGrid.FirstDisplayedScrollingRowIndex = firstRow;
+            clientsGrid.HorizontalScrollingOffset = horizontal;
         }
 
         private async Task RefreshEnrollmentsWithFeedbackAsync()
