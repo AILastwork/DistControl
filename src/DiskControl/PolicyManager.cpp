@@ -1664,6 +1664,11 @@ void PolicyManager::load() {
         usageStatePath_ = usageStatePath;
     }
 
+    const auto* timer = root.find(L"timerLimitMinutes");
+    if (timer && timer->type == JsonValue::Type::Number && timer->numberValue >= 1 && timer->numberValue <= 480) {
+        const auto minutes = static_cast<unsigned int>(timer->numberValue);
+        if (timer->numberValue == minutes) timerLimitMinutes_ = minutes;
+    }
     const JsonValue* refresh = root.find(L"refreshSeconds");
     if (refresh && refresh->type == JsonValue::Type::Number) {
         const double seconds = refresh->numberValue;

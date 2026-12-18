@@ -420,7 +420,7 @@ bool markDeviceUsedBestEffort(const PolicyManager& policy, const DeviceViewModel
     try {
         UsageStateSync sync(policy.usageStatePath());
         const UsageStateRecord record = sync.markUsed(toParsedDevice(device), PolicyManager::currentUserName(),
-            publicIp, profile.id, profile.name, operationId);
+            publicIp, profile.id, profile.name, operationId, false, {}, 0, policy.timerLimitMinutes());
         AuditLogger::trace(operationId, L"Таймер сохранён на компьютере. Токен: «" + device.nickname +
             L"»; время: " + record.updatedAt + L"; внешний IP: " +
             (publicIp.empty() ? L"не определён" : publicIp) + L". Общая папка обновляется в фоне.");
@@ -1909,6 +1909,7 @@ std::vector<DeviceViewModel> DeviceAccessService::listDevices(
                     policyUser.empty() ? PolicyManager::currentUserName() : policyUser);
                 view.usageStartedFileTime = usageStartedFileTime;
                 view.usageConnectionId = usageRecord.connectionId;
+                view.timerLimitMinutes = usageRecord.timerLimitMinutes;
                 if (equalsIgnoreCase(usageRecord.computer, UsageStateStore::currentComputerName())) {
                     view.usageClock = usageRecord.clock;
                 }

@@ -315,6 +315,7 @@ namespace DistControl.Server
                     !Guid.TryParse(entry.SessionId, out sessionId) || sessionId == Guid.Empty ||
                     !DateTimeOffset.TryParseExact(entry.EventUtc, "o", System.Globalization.CultureInfo.InvariantCulture,
                         System.Globalization.DateTimeStyles.None, out eventTime) || eventTime.Offset != TimeSpan.Zero ||
+                    entry.TimerLimitMinutes < 1 || entry.TimerLimitMinutes > 480 ||
                     entry.UsbPort <= 0 || String.IsNullOrWhiteSpace(entry.HubId) || entry.HubId.Length > 255 ||
                     (entry.Operation != "start" && entry.Operation != "extend" && entry.Operation != "stop") ||
                     (entry.Operation == "start" ? entry.Sequence != 1 : entry.Sequence <= 1))
@@ -322,6 +323,7 @@ namespace DistControl.Server
                 entry.EventId = eventId.ToString("D");
                 entry.SessionId = sessionId.ToString("D");
                 entry.ClientId = client.Id;
+                entry.TimerDeadlineUtc = "";
                 entry.EventUtc = eventTime.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
                 entry.ReceivedUtc = UtcNow();
                 var duplicate = data.SessionEvents.FirstOrDefault(e => e.EventId == entry.EventId);
@@ -353,8 +355,17 @@ namespace DistControl.Server
                     .GroupBy(e => new { e.ClientId, e.HubId, e.UsbPort })
                     .Select(g => g.OrderBy(e => e.EventUtc, StringComparer.Ordinal).Last());
                 var stops = new HashSet<string>(data.SessionEvents.Where(e => e.Operation == "stop").Select(e => e.SessionId));
-                return latestStarts.Where(e => !stops.Contains(e.SessionId))
-                    .Select(e => json.Deserialize<SessionEvent>(json.Serialize(e))).ToList();
+                var extensions = data.SessionEvents.Where(e => e.Operation == "extend")
+                    .GroupBy(e => e.SessionId).ToDictionary(g => g.Key, g => g.OrderBy(e => e.Sequence).Last());
+                return latestStarts.Where(e => !stops.Contains(e.SessionId)).Select(start =>
+                {
+                    var view = json.Deserialize<SessionEvent>(json.Serialize(start));
+                    SessionEvent extend;
+                    string periodStart = extensions.TryGetValue(start.SessionId, out extend) ? extend.EventUtc : start.EventUtc;
+                    view.TimerDeadlineUtc = DateTimeOffset.Parse(periodStart, System.Globalization.CultureInfo.InvariantCulture)
+                        .AddMinutes(start.TimerLimitMinutes).ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+                    return view;
+                }).ToList();
             }
         }
 
@@ -730,6 +741,10 @@ namespace DistControl.Server
             object root = json.DeserializeObject(text);
             if (!(root is Dictionary<string, object>)) throw new InvalidDataException("Корень allow.json должен быть объектом.");
             Dictionary<string, object> map = (Dictionary<string, object>)root;
+            object timer;
+            if (map.TryGetValue("timerLimitMinutes", out timer) &&
+                (!(timer is int) || (int)timer < 1 || (int)timer > 480))
+                throw new InvalidDataException("Лимит таймера должен быть целым числом от 1 до 480 минут.");
             if (!map.ContainsKey("userAssignments") || !map.ContainsKey("vpnProfiles"))
                 throw new InvalidDataException("В allow.json отсутствуют userAssignments или vpnProfiles.");
         }

@@ -7,6 +7,9 @@
 #include "UsageEventLog.h"
 
 #include <windows.h>
+#include <objbase.h>
+
+#pragma comment(lib, "ole32.lib")
 
 #include <algorithm>
 #include <atomic>
@@ -313,6 +316,22 @@ unsigned long long currentEventFileTime() {
     return ticks.QuadPart;
 }
 
+JsonValue usageNumber(unsigned int number) {
+    JsonValue value;
+    value.type = JsonValue::Type::Number;
+    value.numberValue = number;
+    return value;
+}
+
+unsigned int usageNumberField(const JsonValue& value, const wchar_t* key,
+    unsigned int minimum, unsigned int maximum, unsigned int fallback) {
+    const auto* field = value.find(key);
+    if (!field || field->type != JsonValue::Type::Number ||
+        field->numberValue < minimum || field->numberValue > maximum) return fallback;
+    const auto number = static_cast<unsigned int>(field->numberValue);
+    return number == field->numberValue ? number : fallback;
+}
+
 JsonValue recordJson(const UsageStateRecord& record) {
     JsonValue value = jsonObject();
     value.objectValue = {
@@ -340,6 +359,11 @@ JsonValue recordJson(const UsageStateRecord& record) {
         value.objectValue[L"timerBootId"] = jsonString(record.clock.bootId);
         value.objectValue[L"timerStartTickMs"] = jsonString(std::to_wstring(record.clock.startTickMs));
     }
+    value.objectValue[L"timerLimitMinutes"] = usageNumber(record.timerLimitMinutes);
+    if (!record.serverSessionId.empty()) {
+        value.objectValue[L"serverSessionId"] = jsonString(record.serverSessionId);
+        value.objectValue[L"serverSequence"] = usageNumber(record.serverSequence);
+    }
     return value;
 }
 
@@ -360,6 +384,9 @@ UsageStateRecord recordFromJson(const JsonValue& value) {
     record.operationId = jsonField(value, L"operationId");
     record.connectionId = jsonField(value, L"connectionId");
     record.hubIp = jsonField(value, L"hubIp");
+    record.timerLimitMinutes = usageNumberField(value, L"timerLimitMinutes", 1, 480, 20);
+    record.serverSessionId = jsonField(value, L"serverSessionId");
+    record.serverSequence = usageNumberField(value, L"serverSequence", 1, 0x7fffffff, 0);
     const std::wstring ticks = jsonField(value, L"eventFileTime");
     if (!ticks.empty()) {
         size_t consumed = 0;
@@ -698,6 +725,7 @@ struct LocalUsageState {
     std::vector<UsageStateRecord> active;
     std::vector<UsageStateRecord> cache;
     std::vector<PendingUsageChange> pending;
+    std::vector<JsonValue> serverEvents;
 };
 
 LocalUsageState parseLocalUsageState(const std::wstring& text, const std::wstring& sharedPath) {
@@ -716,6 +744,11 @@ LocalUsageState parseLocalUsageState(const std::wstring& text, const std::wstrin
     const JsonValue* pending = root.find(L"pending");
     if (!pending || pending->type != JsonValue::Type::Array) {
         throw std::runtime_error("Local usage state pending changes are invalid.");
+    }
+    if (const auto* events = root.find(L"serverEvents")) {
+        if (events->type != JsonValue::Type::Array)
+            throw std::runtime_error("Timer event queue is invalid.");
+        state.serverEvents = events->arrayValue;
     }
     for (const JsonValue& item : pending->arrayValue) {
         const JsonValue* record = item.find(L"record");
@@ -765,6 +798,19 @@ LocalUsageState readLocalUsageState(const std::wstring& path, const std::wstring
     }
 }
 
+std::wstring timerAckPath(const std::wstring& statePath) {
+#ifdef DISKCONTROL_TESTING
+    return statePath + L".ack";
+#else
+    std::wstring exe(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+    if (!length || length >= exe.size()) return {};
+    exe.resize(length);
+    return exe.substr(0, exe.rfind(L'\\') + 1) +
+        statePath.substr(statePath.find_last_of(L"\\/") + 1) + L".ack";
+#endif
+}
+
 void writeLocalUsageState(const std::wstring& path, const LocalUsageState& state) {
     JsonValue root = jsonObject();
     root.objectValue[L"version"] = jsonString(L"1");
@@ -780,7 +826,54 @@ void writeLocalUsageState(const std::wstring& path, const LocalUsageState& state
         pending.arrayValue.push_back(std::move(value));
     }
     root.objectValue[L"pending"] = std::move(pending);
+    JsonValue events = jsonArray();
+    events.arrayValue = state.serverEvents;
+    // The agent acknowledges an ordered prefix only after the server commits it.
+    // An unreadable acknowledgment leaves the events queued for retry.
+    try {
+        const auto ackPath = timerAckPath(path);
+        const auto ack = ackPath.empty() ? std::wstring{} : trim(readUtf8FileIfExists(ackPath));
+        const auto accepted = std::find_if(events.arrayValue.begin(), events.arrayValue.end(),
+            [&](const JsonValue& event) { return !ack.empty() && jsonField(event, L"EventId") == ack; });
+        if (accepted != events.arrayValue.end()) events.arrayValue.erase(events.arrayValue.begin(), accepted + 1);
+    } catch (const std::exception&) { }
+    root.objectValue[L"serverEvents"] = std::move(events);
     writeUtf8File(path, DistControlJson::serializeJson(root));
+}
+
+std::wstring timerEventGuid() {
+    GUID id{};
+    wchar_t text[40]{};
+    if (FAILED(CoCreateGuid(&id)) || StringFromGUID2(id, text, 40) != 39)
+        throw std::runtime_error("Cannot assign a timer event identity.");
+    return std::wstring(text + 1, 36);
+}
+
+void queueServerEvent(LocalUsageState& state, UsageStateRecord& record, const wchar_t* operation) {
+    const auto separator = record.endpoint.rfind(L'.');
+    if (separator == std::wstring::npos || separator == 0) return;
+    const auto portText = record.endpoint.substr(separator + 1);
+    if (portText.empty() || portText.size() > 9 ||
+        portText.find_first_not_of(L"0123456789") != std::wstring::npos) return;
+    const auto port = static_cast<unsigned int>(std::stoul(portText));
+    if (!port) return;
+
+    SYSTEMTIME now{};
+    GetSystemTime(&now);
+    wchar_t utc[40]{};
+    swprintf_s(utc, L"%04u-%02u-%02uT%02u:%02u:%02u.%03u0000+00:00",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
+    JsonValue event = jsonObject();
+    event.objectValue = {
+        { L"EventId", jsonString(timerEventGuid()) }, { L"SessionId", jsonString(record.serverSessionId) },
+        { L"HubId", jsonString(record.endpoint.substr(0, separator)) }, { L"UsbPort", usageNumber(port) },
+        { L"Nickname", jsonString(record.nickname) }, { L"Model", jsonString(record.product) },
+        { L"Operation", jsonString(operation) }, { L"EventUtc", jsonString(utc) },
+        { L"Sequence", usageNumber(++record.serverSequence) }, { L"Vpn", jsonString(record.vpnProfileName) },
+        { L"PublicIp", jsonString(record.publicIp.empty() ? L"unknown" : record.publicIp) },
+        { L"TimerLimitMinutes", usageNumber(record.timerLimitMinutes) }
+    };
+    state.serverEvents.push_back(std::move(event));
 }
 
 std::wstring usageChangeId() {
@@ -880,7 +973,7 @@ UsageStateSync::UsageStateSync(std::wstring sharedPath, std::wstring localPath)
 UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std::wstring& userName,
     const std::wstring& publicIp, const std::wstring& vpnProfileId,
     const std::wstring& vpnProfileName, const std::wstring& operationId, bool resetTimer,
-    const std::wstring& expectedSession, unsigned long long expectedStart) const {
+    const std::wstring& expectedSession, unsigned long long expectedStart, unsigned int timerLimitMinutes) const {
     UsageStateFileLock lock(localPath_);
     LocalUsageState state = readLocalUsageState(localPath_, sharedPath_);
     UsageStateRecord record;
@@ -892,6 +985,7 @@ UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std:
     record.updatedAt = timestampIso();
     record.eventFileTime = currentEventFileTime();
     record.clock = {usageBootId(), GetTickCount64()};
+    record.timerLimitMinutes = timerLimitMinutes >= 1 && timerLimitMinutes <= 480 ? timerLimitMinutes : 20;
     record.operationId = operationId;
     record.connectionId = usageChangeId();
     record.hubIp = device.serverAddress;
@@ -910,10 +1004,19 @@ UsageStateRecord UsageStateSync::markUsed(const ParsedDevice& device, const std:
         throw std::runtime_error("Token session or timer interval changed.");
     }
     if (resetTimer && existing != state.active.end()) {
+        record.timerLimitMinutes = existing->timerLimitMinutes;
+        record.serverSessionId = existing->serverSessionId;
+        record.serverSequence = existing->serverSequence;
         record.connectionId = existing->connectionId;
         record.publicIp = existing->publicIp;
         record.vpnProfileId = existing->vpnProfileId;
         record.vpnProfileName = existing->vpnProfileName;
+    }
+    if (!resetTimer) {
+        record.serverSessionId = timerEventGuid();
+        queueServerEvent(state, record, L"start");
+    } else if (record.serverSequence > 0) {
+        queueServerEvent(state, record, L"extend");
     }
     if (existing == state.active.end()) {
         state.active.push_back(record);
@@ -948,6 +1051,9 @@ void UsageStateSync::markReleased(const ParsedDevice& device, const std::wstring
             record = *existing;
         }
     }
+    if (record.serverSequence > 0 && std::any_of(state.active.begin(), state.active.end(),
+        [&](const UsageStateRecord& item) { return item.serverSessionId == record.serverSessionId; }))
+        queueServerEvent(state, record, L"stop");
     record.updatedAt = timestampIso();
     record.eventFileTime = currentEventFileTime();
     record.operationId = operationId;

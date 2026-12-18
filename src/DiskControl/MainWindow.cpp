@@ -84,7 +84,9 @@ constexpr UINT WM_REFRESH_PROGRESS = WM_APP + 5;
 constexpr UINT WM_NETWORK_STATE_COMPLETE = WM_APP + 6;
 constexpr UINT WM_TOKEN_ACTION_PROGRESS = WM_APP + 7;
 constexpr LPARAM kTreeGroupParam = -1;
-constexpr ULONGLONG kTokenSessionLimitMs = 20ULL * 60ULL * 1000ULL;
+ULONGLONG timerLimitMs(const DeviceViewModel& device) {
+    return static_cast<ULONGLONG>(device.timerLimitMinutes) * 60000ULL;
+}
 constexpr ULONGLONG kAutoReleaseRetryMs = 15ULL * 1000ULL;
 constexpr ULONGLONG kTokenActionFailureCooldownMs = 60ULL * 1000ULL;
 constexpr DWORD kTokenPromptTimeoutMs = 60 * 1000;
@@ -1694,7 +1696,7 @@ std::wstring remainingTextFromStartIfKnown(const DeviceViewModel& device) {
     if (!elapsedMsFromStartIfKnown(device, elapsedMs)) {
         return {};
     }
-    const ULONGLONG remainingMs = elapsedMs >= kTokenSessionLimitMs ? 0 : kTokenSessionLimitMs - elapsedMs;
+    const ULONGLONG remainingMs = elapsedMs >= timerLimitMs(device) ? 0 : timerLimitMs(device) - elapsedMs;
     return L"осталось " + formatDuration(remainingMs);
 }
 
@@ -4880,7 +4882,7 @@ void MainWindow::checkActiveDeviceTimeouts() {
         if (elapsedMsFromStartIfKnown(device, sharedElapsedMs)) {
             elapsedMs = sharedElapsedMs;
         }
-        if (elapsedMs < kTokenSessionLimitMs) {
+        if (elapsedMs < timerLimitMs(device)) {
             continue;
         }
 
@@ -4888,7 +4890,7 @@ void MainWindow::checkActiveDeviceTimeouts() {
         const auto session = device.usageConnectionId;
         const auto interval = device.usageStartedFileTime;
         const std::wstring text =
-            L"Токен «" + displayDeviceName(device) + L"» используется больше 20 минут.\n\n"
+            L"Токен «" + displayDeviceName(device) + L"» достиг лимита " + std::to_wstring(device.timerLimitMinutes) + L" мин.\n\n" +
             L"Продолжить работу с токеном?\n"
             L"Если ответа не будет 1 минуту, токен будет автоматически освобождён.";
         timeoutPromptActive_ = true;
@@ -4945,6 +4947,7 @@ void MainWindow::checkActiveDeviceTimeouts() {
                         current.usageStartedFileTime = renewed.eventFileTime;
                         current.usageConnectionId = renewed.connectionId;
                         current.usageClock = renewed.clock;
+                        current.timerLimitMinutes = renewed.timerLimitMinutes;
                     }
                 }
             };
@@ -4952,7 +4955,7 @@ void MainWindow::checkActiveDeviceTimeouts() {
             updateStart(devices_);
             updateStart(allowedDevices_);
             updateStart(availableDevices_);
-            updateStatus(L"Работа с токеном продлена ещё на 20 минут.");
+            updateStatus((L"Работа с токеном продлена на " + std::to_wstring(renewed.timerLimitMinutes) + L" мин.").c_str());
             updateTreeTimerText();
             scheduleDelayedRefresh();
             return;
@@ -5094,7 +5097,7 @@ std::wstring MainWindow::activeDurationText(const DeviceViewModel& device) const
     }
 
     const ULONGLONG elapsed = GetTickCount64() - found->second;
-    const ULONGLONG remaining = elapsed >= kTokenSessionLimitMs ? 0 : kTokenSessionLimitMs - elapsed;
+    const ULONGLONG remaining = elapsed >= timerLimitMs(device) ? 0 : timerLimitMs(device) - elapsed;
     return L"осталось " + formatDuration(remaining);
 }
 

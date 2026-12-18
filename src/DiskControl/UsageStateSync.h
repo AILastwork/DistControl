@@ -14,7 +14,7 @@ public:
         const std::wstring& publicIp = {}, const std::wstring& vpnProfileId = {},
         const std::wstring& vpnProfileName = {}, const std::wstring& operationId = {},
         bool resetTimer = false, const std::wstring& expectedSession = {},
-        unsigned long long expectedStart = 0) const;
+        unsigned long long expectedStart = 0, unsigned int timerLimitMinutes = 20) const;
     void markReleased(const ParsedDevice& device, const std::wstring& userName,
         const std::wstring& operationId = {}) const;
     std::vector<UsageStateRecord> snapshot() const;

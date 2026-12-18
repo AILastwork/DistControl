@@ -113,6 +113,7 @@ public:
     const std::wstring& usageStatePath() const;
     // Automatic token list refresh period from "refreshSeconds", 2..300 s.
     unsigned int refreshSeconds() const;
+    unsigned int timerLimitMinutes() const { return timerLimitMinutes_; }
     const std::wstring& configPath() const;
     const std::wstring& revision() const;
 
@@ -122,6 +123,7 @@ private:
     std::wstring configPath_;
     std::wstring pipeName_ = L"dkclient";
     std::wstring usageStatePath_;
+    unsigned int timerLimitMinutes_ = 20;
     unsigned int refreshSeconds_ = 5;
     std::wstring revision_;
     std::vector<DeviceRule> effectiveRules_;

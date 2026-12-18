@@ -385,6 +385,8 @@ namespace DistControl.CentralAdmin
             ToolStripButton refresh = new ToolStripButton("Обновить");
             ToolStripButton edit = new ToolStripButton("Изменить доступы и VPN");
             ToolStripButton import = new ToolStripButton("Восстановить allow.json");
+            ToolStripButton timer = new ToolStripButton("Таймер");
+            timer.Click += async delegate { await EditTimerAsync(); };
             ToolStripButton logs = new ToolStripButton("Показать журнал токенов");
             ToolStripButton disconnect = new ToolStripButton("Принудительно отключить токены");
             ToolStripButton delete = new ToolStripButton("Удалить компьютер");
@@ -398,6 +400,7 @@ namespace DistControl.CentralAdmin
             tools.Items.Add(new ToolStripSeparator());
             tools.Items.Add(edit);
             tools.Items.Add(import);
+            tools.Items.Add(timer);
             tools.Items.Add(logs);
             tools.Items.Add(new ToolStripSeparator());
             tools.Items.Add(disconnect);
@@ -1178,6 +1181,44 @@ namespace DistControl.CentralAdmin
                 string principal = Convert.ToString(principalValue, CultureInfo.InvariantCulture);
                 if (!String.IsNullOrWhiteSpace(principal)) target.Add(prefix + principal.Trim());
             }
+        }
+
+        private async Task EditTimerAsync()
+        {
+            ClientSummary client = SelectedClient();
+            if (client == null) return;
+            SetBusy(true, "Читаем лимит таймера…");
+            try
+            {
+                string route = "/api/v1/admin/clients/" + client.Id + "/policy";
+                var current = await Task.Run(() => api.Json<PolicyResponse>("GET", route, null));
+                var policy = json.Deserialize<Dictionary<string, object>>(current.PolicyJson);
+                object saved;
+                int configured = policy.TryGetValue("timerLimitMinutes", out saved) && saved is int ? (int)saved : 0;
+                using (var dialog = new Form { Text = "Таймер · " + client.UserName, Width = 415, Height = 165,
+                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                    MaximizeBox = false, MinimizeBox = false })
+                {
+                    var label = new Label { Left = 12, Top = 12, Width = 380,
+                        Text = "Лимит для новых подключений, мин (0 — 20 мин по умолчанию)" };
+                    var input = new NumericUpDown { Left = 12, Top = 42, Width = 100, Minimum = 0,
+                        Maximum = 480, Value = Math.Max(0, Math.Min(480, configured)) };
+                    var save = new Button { Left = 198, Top = 78, Width = 100, Text = "Сохранить", DialogResult = DialogResult.OK };
+                    var cancel = new Button { Left = 305, Top = 78, Width = 85, Text = "Отмена", DialogResult = DialogResult.Cancel };
+                    dialog.Controls.AddRange(new Control[] { label, input, save, cancel });
+                    dialog.AcceptButton = save;
+                    dialog.CancelButton = cancel;
+                    if (dialog.ShowDialog(this) != DialogResult.OK || (int)input.Value == configured) return;
+                    if (input.Value == 0) policy.Remove("timerLimitMinutes");
+                    else policy["timerLimitMinutes"] = (int)input.Value;
+                }
+                var request = new PolicyUpdateRequest { ExpectedRevision = current.Revision, PolicyJson = json.Serialize(policy) };
+                await Task.Run(() => api.Json<PolicyResponse>("PUT", route, request));
+                await RefreshClientsAsync();
+                SetOperationResult("Лимит сохранён. Он вступит в силу при следующем подключении токена после синхронизации.");
+            }
+            catch (Exception error) { ShowError(error); }
+            finally { SetBusy(false, null); }
         }
 
         private async Task ImportPolicyAsync()

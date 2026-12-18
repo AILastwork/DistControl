@@ -194,6 +194,7 @@ namespace DistControl.Agent
                 SynchronizePolicy();
                 SynchronizeHubs();
                 UploadLogs();
+                UploadTimerEvents();
                 CheckUpdate();
                 lastError = "";
             }
@@ -616,6 +617,45 @@ namespace DistControl.Agent
                 }
                 service.Start();
                 service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+            }
+        }
+
+        private void UploadTimerEvents()
+        {
+            if (String.IsNullOrWhiteSpace(config.ProfileSid) || String.IsNullOrWhiteSpace(config.NetworkStatePath)) return;
+            string directory = Path.GetDirectoryName(config.NetworkStatePath);
+            if (!Directory.Exists(directory)) return;
+            int remaining = 32;
+            foreach (string path in Directory.GetFiles(directory, "usage-sync-*.json").OrderBy(x => x, StringComparer.Ordinal))
+            {
+                string ackPath = Path.Combine(Path.GetDirectoryName(configPath), Path.GetFileName(path) + ".ack");
+                try
+                {
+                    string document;
+                    using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var reader = new StreamReader(file, Encoding.UTF8))
+                        document = reader.ReadToEnd();
+                    var state = json.Deserialize<Dictionary<string, object>>(document);
+                    object queue;
+                    if (state == null || !state.TryGetValue("serverEvents", out queue)) continue;
+                    var events = ((System.Collections.IEnumerable)queue).Cast<Dictionary<string, object>>().ToList();
+                    string ack = ReadText(ackPath).Trim();
+                    int acknowledged = events.FindIndex(e => (string)e["EventId"] == ack);
+                    foreach (var entry in events.Skip(acknowledged + 1))
+                    {
+                        if (remaining-- <= 0) return;
+                        entry["ProfileSid"] = config.ProfileSid;
+                        var result = SendJson<Dictionary<string, bool>>("POST", "/api/v1/client/session-events", entry, true);
+                        if (result == null || !result.ContainsKey("accepted"))
+                            throw new InvalidDataException("Сервер не подтвердил событие таймера.");
+                        AtomicWrite(ackPath, Encoding.UTF8.GetBytes((string)entry["EventId"]));
+                    }
+                }
+                catch (Exception error)
+                {
+                    if (IsUnauthorized(error)) throw;
+                    Log("Отправка событий таймера отложена: " + HumanError(error));
+                }
             }
         }
 

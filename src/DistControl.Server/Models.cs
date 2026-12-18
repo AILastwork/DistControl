@@ -89,6 +89,8 @@ namespace DistControl.Server
         public string EventUtc = "";
         public string ReceivedUtc = "";
         public long Sequence;
+        public int TimerLimitMinutes = 20;
+        public string TimerDeadlineUtc = "";
         public string Vpn = "";
         public string PublicIp = "";
     }

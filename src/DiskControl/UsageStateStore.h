@@ -25,6 +25,9 @@ struct UsageStateRecord {
     unsigned long long eventFileTime = 0;
     std::wstring hubIp;
     UsageClockAnchor clock;
+    unsigned int timerLimitMinutes = 20;
+    std::wstring serverSessionId;
+    unsigned int serverSequence = 0;
 };
 
 // Elapsed milliseconds of a usage period. The UTC event time is used when it
