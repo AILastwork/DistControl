@@ -21,11 +21,12 @@ internal static class ServerScenarios
         throw new Exception("Expected " + typeof(T).Name);
     }
 
-    private static EnrollResponse Register(ServerStore store, string machine, string user)
+    private static EnrollResponse Register(ServerStore store, string machine, string user, string profileSid = "S-1-5-21-10-20-30-1001")
     {
         var request = new EnrollRequest {
             RequestToken = Guid.NewGuid().ToString("N"), MachineName = machine,
-            InstallationId = Guid.NewGuid().ToString("D"), ProfileSid = "S-1-5-21-10-20-30-1001",
+            InstallationId = Guid.NewGuid().ToString("D"),
+            ProfileSid = profileSid,
             UserName = user, AppVersion = "0.8.23", AgentVersion = "0.8.23"
         };
         var pending = store.Enroll(request, "192.0.2.1");
@@ -89,6 +90,7 @@ internal static class ServerScenarios
         Reject<UnauthorizedAccessException>(() => store.ServerProof("missing", nonce));
         var before = store.GetPolicy(a.ClientId, a.ClientToken);
         var peer = store.GetPolicy(b.ClientId, b.ClientToken);
+        Check(before.ProfileSid != peer.ProfileSid && before.ProfileSid == "S-1-5-21-10-20-30-1001" && store.GetPolicyForAdmin(a.ClientId).ProfileSid == before.ProfileSid, "Policy SID missing");
         Reject<UnauthorizedAccessException>(() => store.GetPolicy(b.ClientId, a.ClientToken));
         Reject<UnauthorizedAccessException>(() => store.GetPolicy(a.ClientId, b.ClientToken));
         var change = new PolicyUpdateRequest {
@@ -416,7 +418,7 @@ internal static class ServerScenarios
             AgentTimerDelivery(Path.Combine(root, "timer-delivery"));
             var store = new ServerStore(root);
             var a = Register(store, "PC1", "alpha");
-            var b = Register(store, "PC1", "beta");
+            var b = Register(store, "PC1", "beta", "S-1-5-21-10-20-30-1002");
             Check(a.ClientId != b.ClientId, "Two profiles shared an identity");
             Policies(store, a, b);
             AnonymousAccess(root, a.ClientId);

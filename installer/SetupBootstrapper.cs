@@ -43,36 +43,6 @@ internal static class SetupBootstrapper
         DomainName = 7
     }
 
-    private enum WtsConnectState
-    {
-        Active = 0,
-        Connected = 1,
-        ConnectQuery = 2,
-        Shadow = 3,
-        Disconnected = 4,
-        Idle = 5,
-        Listen = 6,
-        Reset = 7,
-        Down = 8,
-        Init = 9
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WtsSessionInfo
-    {
-        public int SessionId;
-        public IntPtr WinStationName;
-        public WtsConnectState State;
-    }
-
-    [DllImport("Wtsapi32.dll", SetLastError = true)]
-    private static extern bool WTSEnumerateSessions(
-        IntPtr server,
-        int reserved,
-        int version,
-        out IntPtr sessionInfo,
-        out int count);
-
     [DllImport("Wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern bool WTSQuerySessionInformation(
         IntPtr server,
@@ -83,9 +53,6 @@ internal static class SetupBootstrapper
 
     [DllImport("Wtsapi32.dll")]
     private static extern void WTSFreeMemory(IntPtr memory);
-
-    [DllImport("Kernel32.dll")]
-    private static extern uint WTSGetActiveConsoleSessionId();
 
     private sealed class PowerShellResult
     {
@@ -421,6 +388,8 @@ internal static class SetupBootstrapper
         using (RegistryKey service = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\DistControlAgent-" + credentials.TargetUserSid))
         {
             return key != null && service != null &&
+                RegistryString(key, "OwnerPolicySid") == credentials.TargetUserSid &&
+                File.Exists(Path.Combine(credentials.DataDirectory, "allow.json")) &&
                 String.Equals(RegistryString(key, "InstallDir"), credentials.InstallDirectory, StringComparison.OrdinalIgnoreCase) &&
                 File.Exists(Path.Combine(credentials.InstallDirectory, "DistControl.exe")) &&
                 File.Exists(Path.Combine(credentials.InstallDirectory, "DistControl.Agent.exe")) &&
@@ -614,35 +583,16 @@ internal static class SetupBootstrapper
     private static ServiceCredentials CreateManagedSystemServiceDefaults()
     {
         string targetSid = CommandLineValue("--target-user-sid").Trim();
-        string msiUserSid = CommandLineValue("--msi-user-sid").Trim();
-        if (string.IsNullOrWhiteSpace(targetSid) &&
-            !string.Equals(msiUserSid, "S-1-5-18", StringComparison.OrdinalIgnoreCase))
-        {
-            targetSid = msiUserSid;
-        }
-
-        string account = string.Empty;
-        if (!string.IsNullOrWhiteSpace(targetSid))
-        {
-            try
-            {
-                account = ((NTAccount)new SecurityIdentifier(targetSid).Translate(typeof(NTAccount))).Value;
-            }
-            catch (Exception ex)
-            {
-                throw new InvalidOperationException("Windows не смогла определить пользователя по SID " + targetSid + ".", ex);
-            }
-        }
-        if (string.IsNullOrWhiteSpace(account))
-        {
-            account = InteractiveSessionAccount();
-        }
-        if (string.IsNullOrWhiteSpace(account))
-        {
-            throw new InvalidOperationException("Не удалось определить пользователя активного сеанса Windows.");
-        }
-
+        int targets = Array.FindAll(Environment.GetCommandLineArgs(), x =>
+            x.Equals("--target-user-sid", StringComparison.OrdinalIgnoreCase) ||
+            x.StartsWith("--target-user-sid=", StringComparison.OrdinalIgnoreCase)).Length;
+        if (targets != 1 || String.IsNullOrWhiteSpace(targetSid))
+            throw new InvalidOperationException("Укажите SID целевого пользователя в DISTCONTROLTARGETUSERSID.");
+        var owner = new SecurityIdentifier(targetSid);
+        if (!owner.IsAccountSid()) throw new InvalidOperationException("Нужен SID пользовательского профиля.");
+        string account = owner.Translate(typeof(NTAccount)).Value;
         UserInstallContext installContext = ResolveUserInstallContext(account);
+        if (installContext.Sid != owner.Value) throw new InvalidOperationException("SID профиля не совпадает.");
         return new ServiceCredentials
         {
             Account = account,
@@ -1350,58 +1300,11 @@ internal static class SetupBootstrapper
                 return processAccount;
             }
 
-            string activeAccount = FirstActiveSessionAccount();
-            if (!string.IsNullOrWhiteSpace(activeAccount))
-            {
-                return activeAccount;
-            }
-
-            uint activeConsoleSessionId = WTSGetActiveConsoleSessionId();
-            return activeConsoleSessionId == 0xFFFFFFFF
-                ? string.Empty
-                : SessionAccount(unchecked((int)activeConsoleSessionId));
+            return string.Empty;
         }
         catch
         {
             return string.Empty;
-        }
-    }
-
-    private static string FirstActiveSessionAccount()
-    {
-        IntPtr sessions = IntPtr.Zero;
-        int count = 0;
-        try
-        {
-            if (!WTSEnumerateSessions(IntPtr.Zero, 0, 1, out sessions, out count) || sessions == IntPtr.Zero)
-            {
-                return string.Empty;
-            }
-
-            int size = Marshal.SizeOf(typeof(WtsSessionInfo));
-            for (int index = 0; index < count; index++)
-            {
-                IntPtr current = new IntPtr(sessions.ToInt64() + (long)index * size);
-                WtsSessionInfo info = (WtsSessionInfo)Marshal.PtrToStructure(current, typeof(WtsSessionInfo));
-                if (info.State != WtsConnectState.Active)
-                {
-                    continue;
-                }
-
-                string account = SessionAccount(info.SessionId);
-                if (!string.IsNullOrWhiteSpace(account))
-                {
-                    return account;
-                }
-            }
-            return string.Empty;
-        }
-        finally
-        {
-            if (sessions != IntPtr.Zero)
-            {
-                WTSFreeMemory(sessions);
-            }
         }
     }
 
@@ -1415,7 +1318,7 @@ internal static class SetupBootstrapper
 
         string domainName = QuerySessionString(sessionId, WtsInfoClass.DomainName);
         return string.IsNullOrWhiteSpace(domainName)
-            ? userName
+            ? string.Empty
             : domainName + "\\" + userName;
     }
 

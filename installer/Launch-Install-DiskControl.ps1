@@ -32,19 +32,11 @@ if (-not (Test-Path -LiteralPath $InstallScript)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($TargetUserSid)) {
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $TargetUserSid = $identity.User.Value
-    if ([string]::IsNullOrWhiteSpace($ServiceAccount)) {
-        $ServiceAccount = $identity.Name
-    }
+    throw "TargetUserSid is required. Specify the SID of the intended profile."
 }
-if ([string]::IsNullOrWhiteSpace($ServiceAccount)) {
-    $sid = New-Object Security.Principal.SecurityIdentifier($TargetUserSid)
-    $ServiceAccount = $sid.Translate([Security.Principal.NTAccount]).Value
-}
-if ([string]::IsNullOrWhiteSpace($TargetProfileDir)) {
-    $TargetProfileDir = $env:USERPROFILE
-}
+$sid = [Security.Principal.SecurityIdentifier]::new($TargetUserSid)
+$ServiceAccount = $sid.Translate([Security.Principal.NTAccount]).Value
+$TargetProfileDir = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
 if ([string]::IsNullOrWhiteSpace($InstallDir)) {
     $InstallDir = Join-Path $TargetProfileDir "AppData\Local\Programs\DistControl"
 }

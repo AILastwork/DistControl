@@ -53,7 +53,8 @@ $AgentServiceName = "DistControlAgent"
 $InteractiveDkClientTaskName = "DistControl Interactive dkclient"
 $AgentConfigPath = Join-Path $InstallDir "agent.json"
 $ManagedHubRoutesPath = Join-Path $ProgramDataDir "managed-hub-routes.json"
-$EffectiveTargetUserSid = if ([string]::IsNullOrWhiteSpace($TargetUserSid)) { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } else { $TargetUserSid.Trim() }
+if (!$TargetUserSid -and !$DryRun) { throw "Specify TargetUserSid for the intended Windows profile." }
+$EffectiveTargetUserSid = if ($DryRun -and !$TargetUserSid) { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } else { $TargetUserSid.Trim() }
 $AgentServiceName = Get-ClientAgentServiceName $EffectiveTargetUserSid
 $TargetUserAcl = "*$EffectiveTargetUserSid"
 $UserProgramsRoot = Split-Path -Parent $UserStartMenuDir
@@ -245,6 +246,33 @@ function Write-InstallEnvironmentSummary {
 }
 
 function Assert-TargetUserContext {
+    if (!$DryRun) {
+        $sid = [Security.Principal.SecurityIdentifier]::new($EffectiveTargetUserSid)
+        $homePath = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+        if (!$sid.IsAccountSid() -or !$homePath -or !$TargetProfileDir -or
+            [IO.Path]::GetFullPath($TargetProfileDir) -ne $homePath -or
+            [IO.Path]::GetFullPath($ProgramDataDir) -ne (Join-Path $homePath 'AppData\Local\DistControl') -or
+            [IO.Path]::GetFullPath($InstallDir) -ne (Join-Path $homePath 'AppData\Local\Programs\DistControl') -or
+            [IO.Path]::GetFullPath($TargetRoamingAppDataDir) -ne (Join-Path $homePath 'AppData\Roaming') -or
+            [IO.Path]::GetFullPath($UserDesktopDir) -ne (Join-Path $homePath 'Desktop') -or
+            [IO.Path]::GetFullPath($UserStartMenuDir) -ne (Join-Path $homePath 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs\DistControl')) {
+            throw "Target SID, profile and installation paths do not match. No profile was selected."
+        }
+        foreach ($basePath in @($ProgramDataDir, $InstallDir)) {
+            for ($dir = [IO.DirectoryInfo]::new($basePath); $dir; $dir = $dir.Parent) {
+                if ($dir.Exists -and ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Cannot confirm profile owner for redirected path $dir"
+                }
+            }
+        }
+        $script:ServiceAccount = $sid.Translate([Security.Principal.NTAccount]).Value
+        if (Test-Path -LiteralPath $AgentConfigPath) {
+            $registered = Get-Content -Raw -Encoding UTF8 -LiteralPath $AgentConfigPath | ConvertFrom-Json
+            if (!$registered -or ($registered.ProfileSid -and $registered.ProfileSid -ne $EffectiveTargetUserSid)) {
+                throw "Existing agent belongs to another profile or has invalid configuration."
+            }
+        }
+    }
     if ($EffectiveTargetUserSid -notmatch '^S-1-(\d+-)+\d+$') {
         throw "TargetUserSid has an invalid value: $EffectiveTargetUserSid"
     }
@@ -504,18 +532,6 @@ function Test-ValidPolicy([string]$Path) {
     }
 }
 
-function New-EmptyPolicyText {
-@"
-{
-  "pipeName": "dkclient",
-  "refreshSeconds": 5,
-  "usageStatePath": "$(($UsageStatePath -replace '\\', '\\'))",
-  "vpnProfiles": [],
-  "userAssignments": []
-}
-"@
-}
-
 function Test-VpnConfigurationRequested {
     return [string]::Equals($ConfigureVpn, "1", [StringComparison]::OrdinalIgnoreCase) -or
         [string]::Equals($ConfigureVpn, "true", [StringComparison]::OrdinalIgnoreCase)
@@ -744,7 +760,6 @@ function Test-DkClientPipeReady([string]$Name, [int]$Attempts = 15) {
 
 function Migrate-LegacyData {
     Write-Step "Check legacy DiskControl data"
-    Copy-MigrationFile (Join-Path $LegacyProgramDataDir "allow.json") $PolicyPath
     Copy-MigrationFile (Join-Path $LegacyProgramDataDir "usage.json") $UsageStatePath
     Copy-MigrationFile (Join-Path $LegacyProgramDataDir "managed-hub-routes.json") $ManagedHubRoutesPath
     Copy-MigrationFile (Join-Path $LegacyLocalAppDataDir "network-state.json") (Join-Path $StateDir "network-state.json")
@@ -971,158 +986,16 @@ function Set-DistKontrolHubRoutes([string]$IniPath) {
     Write-ManagedHubRouteManifest $managedRoutes
 }
 
-function Set-PolicyVpnConfigurations([object[]]$InstallProfiles) {
-    if ($InstallProfiles.Count -eq 0) {
-        return
-    }
-    Write-Step "Configure VPN policy metadata: profiles=$($InstallProfiles.Count)"
-
-    try {
-        if (Test-Path -LiteralPath $PolicyPath) {
-            $policy = Get-Content -LiteralPath $PolicyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        }
-        elseif ($DryRun) {
-            $policy = [pscustomobject]@{
-                pipeName = "dkclient"
-                refreshSeconds = 5
-                usageStatePath = $UsageStatePath
-                userAssignments = @()
-            }
-        }
-        else {
-            throw "Policy file does not exist: $PolicyPath"
-        }
-
-        $profiles = @()
-        foreach ($existingProfile in @($policy.vpnProfiles)) {
-            if ($existingProfile) {
-                $profiles += $existingProfile
-            }
-        }
-
-        foreach ($installProfile in $InstallProfiles) {
-            $profile = [pscustomobject]@{
-                id = $installProfile.Id
-                name = $installProfile.Name
-                serverAddress = $installProfile.Server
-                tunnelType = "L2TP"
-                expectedPublicIps = @(Get-VpnExpectedIps $installProfile)
-                ipCheckUrl = "https://api.ipify.org"
-                enabled = $true
-            }
-            $updatedProfiles = @()
-            $replaced = $false
-            foreach ($existingProfile in $profiles) {
-                if ([string]::Equals([string]$existingProfile.id, [string]$installProfile.Id, [StringComparison]::OrdinalIgnoreCase)) {
-                    $updatedProfiles += $profile
-                    $replaced = $true
-                    }
-                else {
-                    $updatedProfiles += $existingProfile
-                }
-            }
-            if (-not $replaced) {
-                $updatedProfiles += $profile
-            }
-            $profiles = $updatedProfiles
-
-            $mapped = 0
-            if (-not [string]::IsNullOrWhiteSpace($installProfile.TokenIdentity)) {
-                foreach ($assignment in @($policy.userAssignments)) {
-                    foreach ($device in @($assignment.allowedDevices)) {
-                        $matches = [string]::Equals([string]$device.endpoint, [string]$installProfile.TokenIdentity, [StringComparison]::OrdinalIgnoreCase) -or
-                            [string]::Equals([string]$device.nickname, [string]$installProfile.TokenIdentity, [StringComparison]::OrdinalIgnoreCase)
-                        if (-not $matches) {
-                            continue
-                        }
-                        if ($device.PSObject.Properties["vpnProfile"]) {
-                            $device.vpnProfile = $installProfile.Id
-                        }
-                        else {
-                            $device | Add-Member -MemberType NoteProperty -Name "vpnProfile" -Value $installProfile.Id
-                        }
-                        $mapped++
-                    }
-                }
-                if ($mapped -eq 0) {
-                    Write-InstallWarning "VPN profile was created, but token '$($installProfile.TokenIdentity)' was not found in current allow.json. Assign it later in DistControl Admin."
-                }
-            }
-        }
-
-        if ($policy.PSObject.Properties["vpnProfiles"]) {
-            $policy.vpnProfiles = $profiles
-        }
-        else {
-            $policy | Add-Member -MemberType NoteProperty -Name "vpnProfiles" -Value $profiles
-        }
-
-        $text = $policy | ConvertTo-Json -Depth 32
-        if (-not $DryRun) {
-            [System.IO.File]::WriteAllText($PolicyPath, $text + [Environment]::NewLine, $script:Utf8NoBomEncoding)
-        }
-    }
-    catch {
-        throw "Cannot update VPN metadata in policy $PolicyPath`: $($_.Exception.Message)"
-    }
-}
-
 function Initialize-Policy {
-    if (Test-ValidPolicy $PolicyPath) {
-        Write-Step "Keep existing policy: $PolicyPath"
-        return
+    if ($DryRun) { return }
+    $helper = Join-Path $SourceRoot 'build\central\DistControl.Agent.exe'
+    Remove-ItemProperty -LiteralPath $MachineInstallContextRegistryPath -Name OwnerPolicySid -ErrorAction SilentlyContinue
+    $result = & $helper --migrate-owner $EffectiveTargetUserSid $PolicyPath $UsageStatePath
+    if ($LASTEXITCODE -ne 0) {
+        Write-Step "Owner migration incomplete: $result"
+        throw "Owner migration incomplete: $result"
     }
-
-    if ((Test-Path -LiteralPath $PolicyPath) -and ((Get-Item -LiteralPath $PolicyPath).Length -gt 0)) {
-        $backup = "$PolicyPath.invalid-$(Get-Date -Format 'yyyyMMdd-HHmmss').bak"
-        Write-Step "Backup invalid policy to $backup"
-        if (-not $DryRun) {
-            Copy-Item -LiteralPath $PolicyPath -Destination $backup -Force
-        }
-    }
-
-    # Only an explicitly supplied allowlist.json may seed a production install.
-    # The example contains demonstration assignments and must never grant access.
-    $seedCandidates = @((Join-Path $SourceRoot "allowlist.json"))
-
-    foreach ($seed in $seedCandidates) {
-        if ((Test-Path -LiteralPath $seed) -and (Test-ValidPolicy $seed)) {
-            Write-Step "Create policy from $seed"
-            if (-not $DryRun) {
-                Copy-Item -LiteralPath $seed -Destination $PolicyPath -Force
-            }
-            return
-        }
-    }
-
-    Write-Step "Create empty policy: $PolicyPath"
-    if (-not $DryRun) {
-        Set-Content -LiteralPath $PolicyPath -Encoding UTF8 -Value (New-EmptyPolicyText)
-    }
-}
-
-function Set-PolicyUsageStatePath {
-    Write-Step "Configure usage state path: $UsageStatePath"
-    if ($DryRun) {
-        return
-    }
-
-    try {
-        $policy = Get-Content -LiteralPath $PolicyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        $property = $policy.PSObject.Properties["usageStatePath"]
-        if ($property) {
-            $property.Value = $UsageStatePath
-        }
-        else {
-            $policy | Add-Member -MemberType NoteProperty -Name "usageStatePath" -Value $UsageStatePath
-        }
-
-        $text = $policy | ConvertTo-Json -Depth 32
-        [System.IO.File]::WriteAllText($PolicyPath, $text + [Environment]::NewLine, $script:Utf8NoBomEncoding)
-    }
-    catch {
-        throw "Cannot update usageStatePath in policy $PolicyPath`: $($_.Exception.Message)"
-    }
+    Write-Step "Owner policy verified for $EffectiveTargetUserSid"
 }
 
 function Initialize-UsageState {
@@ -1221,7 +1094,7 @@ function Set-DirectoryAcl {
         "*S-1-5-18:(OI)(CI)F",
         "*S-1-5-32-544:(OI)(CI)M",
         "${TargetUserAcl}:(OI)(CI)RX"
-    ) -Recursive
+    )
 
     Set-ProtectedAcl $LogsDir @(
         "*S-1-5-18:(OI)(CI)F",
@@ -1335,7 +1208,7 @@ function Initialize-CentralAgentConfig {
     $existing = $null
     if (Test-Path -LiteralPath $AgentConfigPath) {
         try { $existing = Get-Content -LiteralPath $AgentConfigPath -Raw | ConvertFrom-Json }
-        catch { Write-Step "WARNING: Existing central agent configuration is invalid and will be recreated." }
+        catch { throw "Invalid agent.json. Registration preserved." }
     }
 
     $serverUrl = if ([string]::IsNullOrWhiteSpace($CentralServerUrl) -and $existing) { [string]$existing.ServerUrl } else { [string]$CentralServerUrl }
@@ -1366,7 +1239,8 @@ function Initialize-CentralAgentConfig {
         PollSeconds = 30
         AutoUpdate = $true
         AppliedHubRevision = $appliedHubRevision
-        LastAppliedPolicyRevision = if ($existing -and $existing.ServerUrl -eq $serverUrl) { [string]$existing.LastAppliedPolicyRevision } else { "" }
+        LastAppliedLocalHash = if ($existing) { [string]$existing.LastAppliedLocalHash } else { "" }
+        LastAppliedPolicyRevision = if ($existing) { [string]$existing.LastAppliedPolicyRevision } else { "" }
         HubStatus = $hubStatus
     }
     if (-not $DryRun) {
@@ -1585,6 +1459,7 @@ function Register-MachineInstallContext {
     Set-RegistryValue $MachineInstallContextRegistryPath "UserDesktopDir" $UserDesktopDir
     Set-RegistryValue $MachineInstallContextRegistryPath "AgentServiceName" $AgentServiceName
     Set-RegistryValue $MachineInstallContextRegistryPath "SharedRuntime" 1 "DWord"
+    Set-RegistryValue $MachineInstallContextRegistryPath "OwnerPolicySid" $EffectiveTargetUserSid
 }
 
 function Get-DkClientSystemService {
@@ -1632,12 +1507,11 @@ function Install-SharedDkClientRuntime {
 function Migrate-LegacyClientAgent {
     if (-not (Test-Path -LiteralPath $LegacyClientContextRegistryPath)) { return }
     $legacy = Get-ItemProperty -LiteralPath $LegacyClientContextRegistryPath
-    if (-not $legacy.TargetUserSid -or -not $legacy.InstallDir) { return }
+    if ($legacy.TargetUserSid -ne $EffectiveTargetUserSid -or -not $legacy.InstallDir) { return }
     $legacyKey = "$ClientContextsRegistryPath\$($legacy.TargetUserSid)"
     $legacyAgent = Get-CimInstance Win32_Service -Filter "Name = 'DistControlAgent'" -ErrorAction SilentlyContinue
     $legacyAgentName = Get-ClientAgentServiceName $legacy.TargetUserSid
-    # The previous owner must receive the safe removal path too. Otherwise its
-    # old uninstaller could delete the backend now shared with the new user.
+    # Migrate only the selected owner. Never modify another profile during setup.
     $legacyInstallerDirectory = Join-Path $legacy.InstallDir 'installer'
     if (-not $DryRun) { New-Item -ItemType Directory -Path $legacyInstallerDirectory -Force | Out-Null }
     foreach ($scriptName in @('ClientLifecycle.ps1', 'Uninstall-DiskControl.ps1', 'Launch-Uninstall-DiskControl.ps1')) {
@@ -1942,7 +1816,13 @@ Assert-DistControlApplicationsClosed
 Install-VirtualHereDriver
 Install-SharedDkClientRuntime
 Migrate-LegacyClientAgent
+$resumeAgent = !$DryRun -and (Get-Service -Name $AgentServiceName -ErrorAction SilentlyContinue).Status -eq 'Running'
 Stop-ExistingService $AgentServiceName
+try { Initialize-Policy }
+catch {
+    if ($resumeAgent) { Start-Service -Name $AgentServiceName -ErrorAction Continue }
+    throw
+}
 
 Copy-RequiredFile (Join-Path $ReleaseDir "DistControl.exe") (Join-Path $InstallDir "DistControl.exe")
 Copy-RequiredFile (Join-Path $ReleaseDir "DistControl.Admin.exe") (Join-Path $InstallDir "DistControl.Admin.exe")
@@ -2006,8 +1886,6 @@ if (-not $DryRun -and (Test-Path -LiteralPath $InstallerDir)) {
 }
 
 Remove-LegacyDiagnostics
-Initialize-Policy
-Set-PolicyUsageStatePath
 if (!$DryRun -and !$NoStartService) {
     try { Update-LegacyHubBindings }
     catch { Write-InstallWarning "Legacy hub bindings not migrated: $($_.Exception.Message)" }

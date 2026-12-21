@@ -45,7 +45,7 @@
     <CustomAction
         Id="RunDistControlSetup"
         FileKey="DistControlSetupExe"
-        ExeCommand="--msi-silent --target-user-sid &quot;[DISTCONTROLTARGETUSERSID]&quot; --msi-user-sid &quot;[UserSID]&quot; --ensure-user &quot;[DISTCONTROLENSUREUSER]&quot;"
+        ExeCommand="--msi-silent --target-user-sid &quot;[DISTCONTROLTARGETUSERSID]&quot; --ensure-user &quot;[DISTCONTROLENSUREUSER]&quot;"
         Execute="deferred"
         Impersonate="no"
         Return="check" />

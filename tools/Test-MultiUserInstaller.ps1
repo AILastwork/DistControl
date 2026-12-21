@@ -95,6 +95,11 @@ try {
         function Get-CimInstance { param($ClassName, $Filter, $ErrorAction) }
         function Copy-RequiredFile { param($Source, $Destination) Copy-Item -LiteralPath $Source -Destination $Destination -Force }
         $DryRun = $false
+        $EffectiveTargetUserSid = $sidB
+        Migrate-LegacyClientAgent
+        Assert (Test-Path -LiteralPath $LegacyClientContextRegistryPath) 'Other SID was migrated.'
+        Assert (!(Test-Path -LiteralPath (Join-Path $oldInstall 'Uninstall-DistControl.exe'))) 'Other profile was modified.'
+        $EffectiveTargetUserSid = $sidA
         Migrate-LegacyClientAgent
         Assert ([IO.File]::ReadAllText((Join-Path $oldInstall 'Uninstall-DistControl.exe')) -eq 'new safe uninstaller') 'Old owner kept its unsafe uninstaller.'
         Assert (Test-Path -LiteralPath (Join-Path $oldInstall 'installer\ClientLifecycle.ps1')) 'Old owner did not receive the shared lifetime checks.'

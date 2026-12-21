@@ -9,6 +9,12 @@ try {
     [IO.File]::WriteAllText($defaults, 'internal static class SetupDefaults {public const string ServerUrl = ""; public const string UsageStateDirectory = "";}')
     $output = & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 "/out:$temp\stub.exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Security.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll $setup $defaults "$root\src\Shared\VersionFooter.cs"
     if ($LASTEXITCODE) { throw "Setup compilation failed $output" }
+    $stub = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$temp\stub.exe"))
+    $resolve = $stub.GetType('SetupBootstrapper').GetMethod('CreateManagedSystemServiceDefaults', [Reflection.BindingFlags]'Static,NonPublic')
+    $rejected = $false
+    try { $resolve.Invoke($null,@()) }
+    catch { $rejected = $_.Exception.GetBaseException().Message.Contains('DISTCONTROLTARGETUSERSID') }
+    if (!$rejected) { throw 'MSI without an explicit SID did not fail safely.' }
     $text = [IO.File]::ReadAllText($setup)
     if ($text -match 'PromptServiceCredentials|credentials\.Password|CredentialCheck\.' -or
         !$text.Contains('agent.Checked ? PromptManagedSystemServiceSettings() : PromptInteractiveTestSettings()') -or

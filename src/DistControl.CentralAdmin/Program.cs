@@ -1328,9 +1328,11 @@ namespace DistControl.CentralAdmin
             try
             {
                 string adminExe = EditorLocator.FindInstalledEditor();
+                if (FileVersionInfo.GetVersionInfo(adminExe).Comments != "DistControl ProfileSid v1")
+                    throw new InvalidOperationException("Обновите DistControl.Admin.exe вместе с консолью. Нужна поддержка SID профиля.");
 
                 ProcessStartInfo start = new ProcessStartInfo(adminExe,
-                    BuildComputerEditorArguments(client.MachineName, client.UserName));
+                    BuildComputerEditorArguments(client.MachineName, client.ProfileSid));
                 start.UseShellExecute = true;
                 start.WorkingDirectory = Path.GetDirectoryName(adminExe);
                 Process process;
@@ -1343,7 +1345,11 @@ namespace DistControl.CentralAdmin
                 if (process == null) throw new InvalidOperationException("Редактор не запущен: " + adminExe);
                 SetBusy(true, "Открыт компьютер " + client.MachineName +
                     ". Изменения сохраняются непосредственно в профиле выбранного пользователя…");
-                using (process) { await Task.Run(delegate { process.WaitForExit(); }); }
+                using (process)
+                {
+                    await Task.Run(delegate { process.WaitForExit(); });
+                    if (process.ExitCode != 0) throw new InvalidOperationException("Редактор не подтвердил профиль.");
+                }
                 await RefreshClientsAsync();
                 SetOperationResult("Редактирование " + client.MachineName +
                     " завершено. Файл allow.json сохранялся непосредственно в профиле выбранного пользователя.");
@@ -1427,10 +1433,13 @@ namespace DistControl.CentralAdmin
             return directory;
         }
 
-        private static string BuildComputerEditorArguments(string machineName, string userName)
+        private static string BuildComputerEditorArguments(string machineName, string profileSid)
         {
-            return "--computer \"" + (machineName ?? "").Replace("\"", "") +
-                "\" --target-user \"" + (userName ?? "").Replace("\"", "") + "\"";
+            var owner = new System.Security.Principal.SecurityIdentifier(profileSid);
+            if (!owner.IsAccountSid() || String.IsNullOrWhiteSpace(machineName) ||
+                machineName.Any(c => !Char.IsLetterOrDigit(c) && c != '-' && c != '_' && c != '.'))
+                throw new InvalidDataException("Не удалось подтвердить компьютер и SID профиля.");
+            return "--computer \"" + machineName + "\" --target-user \"" + owner.Value + "\"";
         }
 
         private static void TryDeletePolicyEditSession(string directory)

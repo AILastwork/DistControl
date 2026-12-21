@@ -96,6 +96,7 @@ public:
     std::wstring updateNicknamesFromHub(const std::vector<ParsedDevice>& devices,
         const std::wstring& expectedRevision) const;
     static void setConfigPathOverride(std::wstring configPath);
+    static void bindEditorProfile(const std::wstring& path, const std::wstring& sid, const std::wstring& account);
     static bool ensureEditableConfig(std::wstring configPath);
     static std::wstring currentUserName();
     static std::wstring currentUserSid();

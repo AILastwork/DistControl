@@ -224,6 +224,7 @@ namespace DistControl.Server
 
     public sealed class PolicyResponse
     {
+        public string ProfileSid = "";
         public string Revision = "";
         public string PolicyJson = "";
     }

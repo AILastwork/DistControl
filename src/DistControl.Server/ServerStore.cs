@@ -435,7 +435,7 @@ namespace DistControl.Server
 
         private PolicyResponse EffectivePolicy(ClientRecord client)
         {
-            var policy = new PolicyResponse { PolicyJson = client.PolicyJson, Revision = client.PolicyRevision };
+            var policy = new PolicyResponse { ProfileSid = client.ProfileSid, PolicyJson = client.PolicyJson, Revision = client.PolicyRevision };
             if (data.Timers.Revision == "default") return policy;
             var map = json.Deserialize<Dictionary<string, object>>(client.PolicyJson);
             if (map.ContainsKey("timerLimitMinutes")) return policy;
@@ -460,7 +460,7 @@ namespace DistControl.Server
             {
                 ClientRecord client = FindClientLocked(clientId);
                 if (client == null) throw new KeyNotFoundException("Компьютер не найден.");
-                return new PolicyResponse { Revision = client.PolicyRevision, PolicyJson = client.PolicyJson };
+                return new PolicyResponse { ProfileSid = client.ProfileSid, Revision = client.PolicyRevision, PolicyJson = client.PolicyJson };
             }
         }
 
@@ -495,7 +495,7 @@ namespace DistControl.Server
                     "revision=" + client.PolicyRevision + "; accessBefore=" + oldAccessCount +
                     "; accessAfter=" + newAccessCount + "; massConfirmed=" + request.ConfirmMassExpansion);
                 SaveLocked();
-                return new PolicyResponse { Revision = client.PolicyRevision, PolicyJson = client.PolicyJson };
+                return new PolicyResponse { ProfileSid = client.ProfileSid, Revision = client.PolicyRevision, PolicyJson = client.PolicyJson };
             }
         }
 

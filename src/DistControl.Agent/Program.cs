@@ -41,6 +41,7 @@ namespace DistControl.Agent
         public string AppliedHubRevision = "";
         public string HubStatus = "";
         public string LastAppliedPolicyRevision = "";
+        public string LastAppliedLocalHash = "";
     }
 
     public sealed class EnrollRequest
@@ -83,6 +84,7 @@ namespace DistControl.Agent
 
     public sealed class PolicyResponse
     {
+        public string ProfileSid = "";
         public string Revision = "";
         public string PolicyJson = "";
     }
@@ -175,7 +177,9 @@ namespace DistControl.Agent
             config = LoadConfig();
             token = Unprotect(config.ProtectedClientToken);
             enrollmentRequestToken = Unprotect(config.ProtectedEnrollmentRequestToken);
-            appliedRevision = Revision(ReadText(config.PolicyPath));
+            string localHash = Revision(ReadText(config.PolicyPath));
+            appliedRevision = localHash != "" && localHash == config.LastAppliedLocalHash
+                ? config.LastAppliedPolicyRevision : "";
             ReadUpdateResult();
         }
 
@@ -251,11 +255,19 @@ namespace DistControl.Agent
                 if (!EnsureEnrolled()) return;
                 SendHeartbeat();
                 ProcessPendingCommand();
-                SynchronizePolicy();
+                Exception policyError = null;
+                try { SynchronizePolicy(); }
+                catch (Exception error)
+                {
+                    if (IsUnauthorized(error)) throw;
+                    appliedRevision = "";
+                    policyError = error;
+                }
                 SynchronizeHubs();
                 UploadLogs();
                 UploadTimerEvents();
                 CheckUpdate();
+                if (policyError != null) throw policyError;
                 lastError = "";
             }
             catch (Exception error)
@@ -293,11 +305,6 @@ namespace DistControl.Agent
         private bool EnsureEnrolled()
         {
             if (!String.IsNullOrWhiteSpace(config.ClientId) && !String.IsNullOrWhiteSpace(token)) return true;
-            if (String.IsNullOrWhiteSpace(config.ProfileSid))
-            {
-                config.ProfileSid = ((SecurityIdentifier)new NTAccount(config.TargetUser)
-                    .Translate(typeof(SecurityIdentifier))).Value;
-            }
             if (String.IsNullOrWhiteSpace(config.InstallationId))
             {
                 config.InstallationId = Guid.NewGuid().ToString("D");
@@ -319,7 +326,7 @@ namespace DistControl.Agent
                 UserName = config.TargetUser,
                 AppVersion = AppVersion(),
                 AgentVersion = AgentVersion(),
-                PolicyJson = ReadText(config.PolicyPath)
+                PolicyJson = OwnerPolicy.Apply(config.ProfileSid, config.PolicyPath, null)
             };
             EnrollResponse response = SendJson<EnrollResponse>("POST", "/api/v1/enroll", request, false);
             if (response == null || !response.Approved || String.IsNullOrWhiteSpace(response.ClientToken))
@@ -366,30 +373,27 @@ namespace DistControl.Agent
         private void SynchronizePolicy()
         {
             PolicyResponse policy = SendJson<PolicyResponse>("GET", "/api/v1/client/policy", null, true);
-            if (String.IsNullOrWhiteSpace(policy.Revision)) return;
-            if (String.Equals(policy.Revision, appliedRevision, StringComparison.Ordinal))
+            if (policy == null) throw new InvalidDataException("Нет ответа с политикой.");
+            OwnerPolicy.VerifyResponse(config.ProfileSid, policy.ProfileSid, policy.Revision, Revision(policy.PolicyJson));
+            string filtered = OwnerPolicy.Filter(policy.PolicyJson, config.ProfileSid, config.PolicyPath, true);
+            string current = File.ReadAllText(config.PolicyPath, Encoding.UTF8);
+            if (filtered != current && policy.Revision == config.LastAppliedPolicyRevision &&
+                Revision(current) != config.LastAppliedLocalHash)
             {
-                if (!String.Equals(config.LastAppliedPolicyRevision, policy.Revision, StringComparison.Ordinal))
+                appliedRevision = "";
+                // Keep local editor changes, but never retain foreign assignments.
+                OwnerPolicy.Apply(config.ProfileSid, config.PolicyPath, null);
+                if (reportedPolicyConflictRevision != policy.Revision)
                 {
-                    config.LastAppliedPolicyRevision = policy.Revision;
-                    SaveConfig();
+                    Log("Локальные назначения изменены. Серверная ревизия осталась прежней.");
+                    reportedPolicyConflictRevision = policy.Revision;
                 }
                 return;
             }
-            if (!String.IsNullOrWhiteSpace(config.LastAppliedPolicyRevision) &&
-                String.Equals(policy.Revision, config.LastAppliedPolicyRevision, StringComparison.Ordinal))
-            {
-                string conflict = config.LastAppliedPolicyRevision + ":" + appliedRevision;
-                if (!String.Equals(reportedPolicyConflictRevision, conflict, StringComparison.Ordinal))
-                {
-                    Log("Локальный allow.json изменён после последней синхронизации. Серверная копия не менялась, поэтому агент не перезаписывает локальные назначения. Сохраните нужный файл через центральную админку.");
-                    reportedPolicyConflictRevision = conflict;
-                }
-                return;
-            }
-            ValidatePolicy(policy.PolicyJson);
-            AtomicWrite(config.PolicyPath, Encoding.UTF8.GetBytes(policy.PolicyJson));
+            if (filtered == current && appliedRevision == policy.Revision) return;
+            string saved = OwnerPolicy.Apply(config.ProfileSid, config.PolicyPath, policy.PolicyJson);
             appliedRevision = policy.Revision;
+            config.LastAppliedLocalHash = Revision(saved);
             config.LastAppliedPolicyRevision = policy.Revision;
             SaveConfig();
             reportedPolicyConflictRevision = "";
@@ -925,18 +929,7 @@ namespace DistControl.Agent
         private AgentConfig LoadConfig()
         {
             if (!File.Exists(configPath))
-            {
-                AgentConfig created = new AgentConfig();
-                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                created.TargetUser = Environment.MachineName + "\\" + Environment.UserName;
-                created.InstallDirectory = Path.GetDirectoryName(configPath);
-                created.PolicyPath = Path.Combine(local, "DistControl", "allow.json");
-                created.LogsDirectory = Path.Combine(local, "DistControl", "logs");
-                created.NetworkStatePath = Path.Combine(local, "DistControl", "state", "network-state.json");
-                config = created;
-                SaveConfig();
-                return created;
-            }
+                throw new InvalidDataException("Нет agent.json с подтверждённым SID профиля.");
             AgentConfig loaded = json.Deserialize<AgentConfig>(File.ReadAllText(configPath, Encoding.UTF8));
             if (loaded == null) throw new InvalidDataException("Не удалось прочитать agent.json.");
             return loaded;
@@ -945,14 +938,6 @@ namespace DistControl.Agent
         private void SaveConfig()
         {
             AtomicWrite(configPath, Encoding.UTF8.GetBytes(json.Serialize(config)));
-        }
-
-        private void ValidatePolicy(string policy)
-        {
-            object parsed = json.DeserializeObject(policy);
-            Dictionary<string, object> map = parsed as Dictionary<string, object>;
-            if (map == null || !map.ContainsKey("userAssignments") || !map.ContainsKey("vpnProfiles"))
-                throw new InvalidDataException("Сервер вернул некорректный allow.json.");
         }
 
         private void ReadUpdateResult()
@@ -1126,6 +1111,15 @@ namespace DistControl.Agent
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length == 4 && args[0] == "--migrate-owner")
+            {
+                try { OwnerPolicy.Apply(args[1], args[2], null, args[3]); return 0; }
+                catch (Exception error)
+                {
+                    Console.WriteLine("Owner migration incomplete: " + error.Message);
+                    return 1;
+                }
+            }
             string config = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "agent.json");
             string serviceName = "DistControlAgent";
             bool console = Environment.UserInteractive;

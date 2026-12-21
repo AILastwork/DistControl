@@ -44,12 +44,16 @@ $createSession = $formType.GetMethod("CreatePolicyEditSessionDirectory", $flags)
 $buildEditorArguments = $formType.GetMethod("BuildComputerEditorArguments", $flags)
 $editorArguments = $buildEditorArguments.Invoke($null, @(
     [string]'WRK-380',
-    [string]'OSNOVA\o.ponomarenko'))
+    [string]'S-1-5-21-10-20-30-1002'))
 if ($editorArguments -notmatch '--computer "WRK-380"' -or
-    $editorArguments -notmatch '--target-user "OSNOVA\\o\.ponomarenko"' -or
+    $editorArguments -notmatch '--target-user "S-1-5-21-10-20-30-1002"' -or
     $editorArguments -match '--policy') {
     throw "Selected computer context was not passed to the policy editor."
 }
+$rejected = $false
+try { $buildEditorArguments.Invoke($null, @('WRK-380','OSNOVA\o.ponomarenko')) }
+catch { $rejected = $true }
+if (!$rejected) { throw 'A login was accepted in place of a verified SID.' }
 $settingsRoot = Join-Path $env:TEMP ("DistControl-policy-session-test-" + [Guid]::NewGuid().ToString("N"))
 $settingsPath = Join-Path $settingsRoot "settings.json"
 [IO.Directory]::CreateDirectory($settingsRoot) | Out-Null

@@ -1908,9 +1908,26 @@ HIMAGELIST createTreeImageList() {
 }
 
 void MainWindow::setPolicyEditContext(std::wstring computerName, std::wstring userName) {
+    // A central edit is bound before any controls or asynchronous reads start.
+    // Folder enumeration without HKLM ProfileList is not proof of ownership.
+    const auto profiles = profileUsersForComputer(computerName);
+    const auto account = accountNameForSid(computerName, userName);
+    for (const auto& profile : profiles) {
+        if (!account.empty() && profile.sid == userName &&
+            lowerCopy(profile.accountName) == lowerCopy(account)) {
+            profileUsers_.push_back(profile);
+        }
+    }
+    if (profileUsers_.size() != 1 ||
+        GetFileAttributesW(profileUsers_.front().policyPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        throw std::runtime_error("Cannot verify the selected Windows profile SID and allow.json.");
+    }
+    const auto& target = profileUsers_.front();
+    PolicyManager verified(target.policyPath);
+    PolicyManager::bindEditorProfile(verified.configPath(), target.sid, account);
     externalPolicyEdit_ = true;
     externalComputerName_ = std::move(computerName);
-    externalUserName_ = std::move(userName);
+    externalUserName_ = account;
 }
 
 bool MainWindow::create(HINSTANCE instance, int showCommand) {
@@ -2208,7 +2225,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         if (kAdminBuild && reinterpret_cast<HWND>(lParam) == assignUserEdit_ &&
             (HIWORD(wParam) == CBN_SELCHANGE || HIWORD(wParam) == CBN_KILLFOCUS)) {
-            if (suppressAdminUserChange_) {
+            if (externalPolicyEdit_ || suppressAdminUserChange_) {
                 return 0;
             }
             const std::wstring requestedUser = getControlText(assignUserEdit_);
@@ -2498,7 +2515,8 @@ void MainWindow::createControls() {
     SendMessageW(refreshProgressBar_, PBM_SETRANGE32, 0, 100);
 
     if (kAdminBuild && externalPolicyEdit_) {
-        loadProfilesForComputer(initialComputer);
+        SetWindowTextW(assignUserEdit_, externalUserName_.c_str());
+        EnableWindow(assignUserEdit_, FALSE);
         EnableWindow(computerEdit_, FALSE);
         EnableWindow(loadComputerButton_, FALSE);
         EnableWindow(openPolicyButton_, FALSE);
@@ -2872,7 +2890,7 @@ void MainWindow::setMainControlsEnabled(bool enabled) {
         EnableWindow(computerEdit_, value && !externalPolicyEdit_);
     }
     if (assignUserEdit_) {
-        EnableWindow(assignUserEdit_, value);
+        EnableWindow(assignUserEdit_, value && !externalPolicyEdit_);
     }
     if (loadComputerButton_) {
         EnableWindow(loadComputerButton_, value && !externalPolicyEdit_);
@@ -3077,7 +3095,7 @@ void MainWindow::generateUsageReport(long long periodStart, long long periodEnd,
         CreateDirectoryW((std::wstring(localAppData) + L"\\DistControl").c_str(), nullptr);
         CreateDirectoryW(directory.c_str(), nullptr);
         const std::wstring path = directory + L"\\usage-" + timestampForFileName() + L".html";
-        std::ofstream stream(path, std::ios::binary);
+        std::ofstream stream(path.c_str(), std::ios::binary);
         stream.write(html.data(), static_cast<std::streamsize>(html.size()));
         stream.close();
         if (!stream) {
@@ -3668,7 +3686,7 @@ void MainWindow::exportExcel() {
     }
 
     const std::wstring selectedPath = fileName;
-    std::ofstream stream(selectedPath, std::ios::binary);
+    std::ofstream stream(selectedPath.c_str(), std::ios::binary);
     if (!stream) {
         updateStatus(L"Не удалось создать Excel-файл.");
         return;
@@ -4263,6 +4281,7 @@ void MainWindow::loadProfilesForComputer(const std::wstring& computerName) {
 }
 
 void MainWindow::loadProfilesAndPolicyFromComputer() {
+    if (externalPolicyEdit_) return;
     if (!kAdminBuild) {
         return;
     }
@@ -4416,6 +4435,7 @@ void MainWindow::finishComputerLoad() {
 }
 
 void MainWindow::openPolicyFile() {
+    if (externalPolicyEdit_) return;
     if (!kAdminBuild) {
         return;
     }
@@ -4540,7 +4560,7 @@ void MainWindow::exportJson() {
     }
 
     const std::wstring fileName = L"dk-usb-list-cpp-" + timestampForFileName() + L".json";
-    std::ofstream stream(fileName, std::ios::binary);
+    std::ofstream stream(fileName.c_str(), std::ios::binary);
     if (!stream) {
         updateStatus(L"Не удалось создать JSON-файл.");
         return;

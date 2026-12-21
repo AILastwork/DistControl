@@ -27,6 +27,8 @@ using DistControlJson::JsonValue;
 using DistControlJson::JsonParser;
 using DistControlJson::serializeJson;
 std::wstring g_configPathOverride;
+std::wstring g_editorSid;
+std::wstring g_editorAccount;
 
 
 std::wstring utf8ToWide(const std::string& value) {
@@ -43,7 +45,7 @@ std::wstring utf8ToWide(const std::string& value) {
 }
 
 std::wstring readUtf8File(const std::wstring& path) {
-    std::ifstream stream(path, std::ios::binary);
+    std::ifstream stream(path.c_str(), std::ios::binary);
     if (!stream) {
         throw std::runtime_error("Cannot open config file.");
     }
@@ -145,7 +147,7 @@ void writeUtf8File(const std::wstring& path, const std::wstring& text) {
     const std::string bytes = wideToUtf8(text);
     const std::wstring tempPath = path + L".tmp-" + timestampForFileName();
 
-    HANDLE file = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE file = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
         throw fileError("Cannot create temp config file", tempPath, GetLastError());
     }
@@ -375,6 +377,11 @@ std::wstring shortAccountName(const std::wstring& value) {
 bool configuredUserMatchesTarget(const std::wstring& configured, const std::wstring& target) {
     if (target.empty()) {
         return false;
+    }
+    if (!g_editorSid.empty()) {
+        return equalsIgnoreCase(target, g_editorAccount) &&
+            (equalsIgnoreCase(configured, g_editorSid) || equalsIgnoreCase(configured, g_editorAccount) ||
+             equalsIgnoreCase(configured, shortAccountName(g_editorAccount)));
     }
     return equalsIgnoreCase(configured, target) ||
         equalsIgnoreCase(shortAccountName(configured), shortAccountName(target));
@@ -690,6 +697,34 @@ JsonValue makeVpnProfile(const VpnProfile& profile) {
     });
 }
 
+// Remove orphaned VPN settings when saving token decisions. Keep the
+// individual profile creation API usable before the corresponding assignment.
+std::wstring serializeAssignments(JsonValue& root) {
+    if (!g_editorSid.empty()) {
+        for (const auto& row : root.objectValue[L"userAssignments"].arrayValue) {
+            for (const auto& name : stringArray(row.find(L"users"))) {
+                if (!configuredUserMatchesTarget(name, g_editorAccount))
+                    throw std::runtime_error("Mixed policy. Complete owner migration before editing.");
+            }
+        }
+    }
+    auto& profiles = root.objectValue[L"vpnProfiles"];
+    if (profiles.type == JsonValue::Type::Null) profiles = makeArray();
+    auto& values = profiles.arrayValue;
+    values.erase(std::remove_if(values.begin(), values.end(), [&](const JsonValue& profile) {
+        const auto id = stringValue(profile.find(L"id"));
+        for (const auto& row : root.objectValue[L"userAssignments"].arrayValue) {
+            const auto* rules = row.find(L"allowedDevices");
+            if (!rules) continue;
+            for (const auto& rule : rules->arrayValue) {
+                if (!id.empty() && equalsIgnoreCase(id, stringValue(rule.find(L"vpnProfile")))) return false;
+            }
+        }
+        return true;
+    }), values.end());
+    return serializeJson(root);
+}
+
 // Returns the id of an enabled "direct" (no VPN) profile in the policy root,
 // adding one when the policy has none. New token assignments use it by default.
 std::wstring ensureDirectProfileId(JsonValue& root) {
@@ -795,13 +830,13 @@ void PolicyManager::assignDeviceToUser(const ParsedDevice& device, const std::ws
 
         for (const JsonValue& existingRule : devices.arrayValue) {
             if (ruleMatchesDevice(existingRule, device)) {
-                writeUtf8File(configPath_, serializeJson(root));
+                writeUtf8File(configPath_, serializeAssignments(root));
                 return;
             }
         }
 
         devices.arrayValue.push_back(makeDeviceRule(device));
-        writeUtf8File(configPath_, serializeJson(root));
+        writeUtf8File(configPath_, serializeAssignments(root));
         return;
     }
 
@@ -810,7 +845,7 @@ void PolicyManager::assignDeviceToUser(const ParsedDevice& device, const std::ws
         { L"groups", makeArray() },
         { L"allowedDevices", makeArray({ makeDeviceRule(device) }) }
     }));
-    writeUtf8File(configPath_, serializeJson(root));
+    writeUtf8File(configPath_, serializeAssignments(root));
 }
 
 void PolicyManager::removeDeviceFromUser(const ParsedDevice& device, const std::wstring& userName) const {
@@ -857,11 +892,11 @@ void PolicyManager::removeDeviceFromUser(const ParsedDevice& device, const std::
                 }),
             devices.arrayValue.end());
 
-        writeUtf8File(configPath_, serializeJson(root));
+        writeUtf8File(configPath_, serializeAssignments(root));
         return;
     }
 
-    writeUtf8File(configPath_, serializeJson(root));
+    writeUtf8File(configPath_, serializeAssignments(root));
 }
 
 void PolicyManager::setDevicesForUser(const std::vector<ParsedDevice>& devices, const std::wstring& userName) const {
@@ -901,7 +936,7 @@ void PolicyManager::setDevicesForUser(const std::vector<ParsedDevice>& devices, 
 
         const JsonValue existingRules = assignment.objectValue[L"allowedDevices"];
         assignment.objectValue[L"allowedDevices"] = makeDeviceRulesArray(devices, &existingRules);
-        writeUtf8File(configPath_, serializeJson(root));
+        writeUtf8File(configPath_, serializeAssignments(root));
         return;
     }
 
@@ -910,7 +945,7 @@ void PolicyManager::setDevicesForUser(const std::vector<ParsedDevice>& devices, 
         { L"groups", makeArray() },
         { L"allowedDevices", makeDeviceRulesArray(devices) }
     }));
-    writeUtf8File(configPath_, serializeJson(root));
+    writeUtf8File(configPath_, serializeAssignments(root));
 }
 
 std::wstring PolicyManager::applyDeviceAccessChanges(
@@ -1013,7 +1048,7 @@ std::wstring PolicyManager::applyDeviceAccessChanges(
         }
     }
 
-    const std::wstring serialized = serializeJson(root);
+    const std::wstring serialized = serializeAssignments(root);
     writeUtf8File(configPath_, serialized);
     return policyRevisionForText(serialized);
 }
@@ -1059,7 +1094,7 @@ void PolicyManager::setVpnProfileForDevice(
             else {
                 rule.objectValue[L"vpnProfile"] = makeString(vpnProfileId);
             }
-            writeUtf8File(configPath_, serializeJson(root));
+            writeUtf8File(configPath_, serializeAssignments(root));
             return;
         }
     }
@@ -1148,7 +1183,7 @@ std::wstring PolicyManager::saveVpnProfileForDevices(
         matchedRule->objectValue[L"vpnProfile"] = makeString(profile.id);
     }
 
-    const std::wstring serialized = serializeJson(root);
+    const std::wstring serialized = serializeAssignments(root);
     writeUtf8File(configPath_, serialized);
     return policyRevisionForText(serialized);
 }
@@ -1200,7 +1235,7 @@ std::wstring PolicyManager::clearVpnProfileForDevices(
             }
         }
 
-        const std::wstring serialized = serializeJson(root);
+        const std::wstring serialized = serializeAssignments(root);
         writeUtf8File(configPath_, serialized);
         return policyRevisionForText(serialized);
     }
@@ -1313,7 +1348,7 @@ std::wstring PolicyManager::saveVpnAssignmentsForDevices(
         }
     }
 
-    const std::wstring serialized = serializeJson(root);
+    const std::wstring serialized = serializeAssignments(root);
     writeUtf8File(configPath_, serialized);
     return policyRevisionForText(serialized);
 }
@@ -1485,7 +1520,17 @@ std::wstring PolicyManager::updateNicknamesFromHub(const std::vector<ParsedDevic
 }
 
 void PolicyManager::setConfigPathOverride(std::wstring configPath) {
+    if (!g_editorSid.empty() && configPath != g_configPathOverride)
+        throw std::runtime_error("Cannot switch the bound profile.");
     g_configPathOverride = std::move(configPath);
+}
+
+void PolicyManager::bindEditorProfile(const std::wstring& path, const std::wstring& sid, const std::wstring& account) {
+    if (path.empty() || sid.empty() || account.empty() || !g_editorSid.empty())
+        throw std::runtime_error("Missing or ambiguous editor profile.");
+    setConfigPathOverride(path);
+    g_editorSid = sid;
+    g_editorAccount = account;
 }
 
 bool PolicyManager::ensureEditableConfig(std::wstring configPath) {
