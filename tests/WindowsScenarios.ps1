@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([string]$HourBuild)
+param([string]$HourBuild, [switch]$SessionLoad)
 $ErrorActionPreference = 'Stop'
 $bin = (Resolve-Path "$PSScriptRoot\..\build\central").Path
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -25,6 +25,10 @@ foreach ($source in @("$PSScriptRoot\OwnerPolicyTests.cs", "$PSScriptRoot\Consol
     finally { $ErrorActionPreference = 'Stop' }
     if ($LASTEXITCODE) { throw "Regression in $source $($log -join ' ')" }
     $log | Write-Host
+    if ($SessionLoad -and $source.EndsWith('StoreLoad.cs')) {
+        & $exe --sessions
+        if ($LASTEXITCODE) { throw 'Session load or hot snapshot failed' }
+    }
     Remove-Item -LiteralPath $exe
 }
 

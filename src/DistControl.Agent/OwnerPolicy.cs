@@ -253,24 +253,26 @@ namespace DistControl.Agent
             }
         }
 
-        internal static string Apply(string sid, string path, string remote, string usage = null)
+        internal static string Apply(string sid, string path, string remote, string usage = null, bool backupCurrent = false)
         {
             var owner = Verify(sid, path);
             if (usage != null) ProtectDirectory(path, owner);
             return Commit(path, raw => Filter(remote ?? raw, sid, path, remote != null, usage),
-                remote == null, () => File.SetAccessControl(path, Permissions(owner)),
-                (file, data, backup) => Create(file, data, backup ? null : owner));
+                remote == null || backupCurrent, () => File.SetAccessControl(path, Permissions(owner)),
+                (file, data, backup) => Create(file, data, backup ? null : owner),
+                backupCurrent && remote != null);
         }
 
         internal static string Commit(string path, Func<string,string> transform, bool backup,
-            Action protect, Action<string,byte[],bool> create)
+            Action protect, Action<string,byte[],bool> create, bool replaceUnreadable = false)
         {
             using (var gate = new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
             {
                 bool exists = File.Exists(path);
                 if (exists) Require((File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0, "Ссылка вместо allow.json");
                 byte[] original = exists ? File.ReadAllBytes(path) : null;
-                string raw = exists ? new UTF8Encoding(false,true).GetString(original).TrimStart('\uFEFF')
+                // An administrator can replace a corrupt file only with its bytes backed up.
+                string raw = exists ? new UTF8Encoding(false,!(backup && replaceUnreadable)).GetString(original).TrimStart('\uFEFF')
                     : "{\"pipeName\":\"dkclient\",\"refreshSeconds\":5,\"vpnProfiles\":[],\"userAssignments\":[]}";
                 string result = transform(raw);
                 if (exists && (backup || raw != result)) protect();

@@ -11,12 +11,51 @@ using DistControl.Server;
 // T051: exercise the production writer. Network, VPN latency and UI are separate measurements.
 internal static class StoreLoad
 {
+    private static void SessionLoad(string root)
+    {
+        const string sid = "S-1-5-21-10-20-30-1010";
+        var data = new ServerData();
+        data.Clients.Add(new ClientRecord { Id="pc0", ProfileSid=sid, TokenHash=ServerStore.Hash("fixture0") });
+        File.WriteAllText(Path.Combine(root,"server-data.json"), new JavaScriptSerializer().Serialize(data));
+        using (var host = new LoadLoopback(root))
+        {
+            for (int batch=0;batch<11;batch++)
+            {
+                string snapshot = null;
+                var samples = new double[10000];
+                var elapsed = Stopwatch.StartNew();
+                Parallel.For(0,5000,new ParallelOptions { MaxDegreeOfParallelism=8 }, i => {
+                    if (batch==5 && i==2500) snapshot = host.Snapshot();
+                    string session = Guid.NewGuid().ToString("D");
+                    for (int j=0;j<2;j++)
+                    {
+                        var entry = new SessionEvent { ProfileSid=sid, EventId=Guid.NewGuid().ToString("D"),
+                            SessionId=session, Operation=j==0?"start":"stop", Sequence=j+1,
+                            EventUtc=DateTimeOffset.UtcNow.ToString("o"), HubId="load", UsbPort=i%100+1 };
+                        var sw=Stopwatch.StartNew();
+                        if (!host.Post<bool>("session-events",0,entry)) throw new Exception("Event rejected");
+                        samples[2*i+j]=sw.Elapsed.TotalMilliseconds;
+                    }
+                });
+                if (batch==5 && new ServerStore(snapshot).SessionPage(49999,1).Count!=1)
+                    throw new Exception("Hot backup under load lost committed history");
+                Array.Sort(samples);
+                Console.WriteLine("{0} events, POST p95={1:F2} ms, {2:F1} events/s",
+                    10000*(batch+1),samples[9499],10000/elapsed.Elapsed.TotalSeconds);
+            }
+        }
+        var reopened = new ServerStore(root);
+        if(reopened.SessionPage(109999,2).Count!=1 || reopened.ListOpenSessions().Count!=0)
+            throw new Exception("Invalid event history after restart");
+    }
+
     public static void Main(string[] args)
     {
         string root = Path.Combine(Path.GetTempPath(), "dc-load-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try
         {
+            if (args.Contains("--sessions")) { SessionLoad(root); return; }
             var data = new ServerData();
             var json = new JavaScriptSerializer();
             var networks = Enumerable.Range(0, 150).Select(i => new { name = "vpn" + i }).ToArray();

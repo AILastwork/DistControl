@@ -44,6 +44,7 @@ namespace DistControl.Server
         {
             this.prefix = prefix;
             store = new ServerStore(dataDirectory);
+            store.StartWriter();
             backupLog = Path.Combine(dataDirectory, "server-error.log");
         }
 
@@ -87,6 +88,7 @@ namespace DistControl.Server
         public void Dispose()
         {
             Stop();
+            store.CloseWriter();
         }
 
         private void AcceptLoop()
@@ -180,6 +182,12 @@ namespace DistControl.Server
                 WriteJson(response, 200, new { accepted = true });
                 return;
             }
+            if (action == "policy-backup" && parts.Length == 4 && method == "POST")
+            {
+                store.BackupPolicy(clientId,token,ReadJson<PolicyResponse>(request));
+                WriteJson(response,200,new { accepted=true });
+                return;
+            }
             if (action == "policy" && method == "GET")
             {
                 WriteJson(response, 200, store.GetPolicy(clientId, token));
@@ -193,7 +201,13 @@ namespace DistControl.Server
             }
             if (action == "session-events" && parts.Length == 4 && method == "POST")
             {
-                bool added = store.AppendSessionEvent(clientId, token, ReadJson<SessionEvent>(request));
+                SessionEvent entry;
+                try { entry = ReadJson<SessionEvent>(request); }
+                catch (ArgumentException) { throw new InvalidDataException("Некорректное поле события."); }
+                catch (InvalidOperationException) { throw new InvalidDataException("Некорректное значение события."); }
+                catch (FormatException) { throw new InvalidDataException("Ошибка формата события."); }
+                catch (OverflowException) { throw new InvalidDataException("Число вне диапазона события."); }
+                bool added = store.AppendSessionEvent(clientId, token, entry);
                 WriteJson(response, 200, new { accepted = added });
                 return;
             }
@@ -296,6 +310,13 @@ namespace DistControl.Server
                 WriteJson(response, 200, new { accepted = true });
                 return;
             }
+            if ((parts.Length == 6 || parts.Length == 7) && parts[3] == "clients" &&
+                parts[5] == "policy-history" && method == "GET")
+            {
+                if (parts.Length == 6) WriteJson(response,200,store.PolicyHistory(parts[4]));
+                else WriteJson(response,200,store.PreviewVersion(parts[4],parts[6]));
+                return;
+            }
             if (parts.Length == 6 && parts[3] == "clients" && parts[5] == "policy")
             {
                 if (method == "GET") WriteJson(response, 200, store.GetPolicyForAdmin(parts[4]));
@@ -342,7 +363,10 @@ namespace DistControl.Server
             }
             if (parts.Length == 4 && parts[3] == "open-sessions" && method == "GET")
             {
-                WriteJson(response, 200, store.ListOpenSessions());
+                var sessions = store.ListOpenSessions();
+                if (Query(request,"includeUnconfirmed") != "1")
+                    sessions.RemoveAll(s => s.Status == "unconfirmed");
+                WriteJson(response, 200, sessions);
                 return;
             }
             if (parts.Length == 4 && parts[3] == "audit" && method == "GET")

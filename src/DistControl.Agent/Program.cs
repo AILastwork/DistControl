@@ -370,14 +370,36 @@ namespace DistControl.Agent
             SendJson<object>("POST", "/api/v1/client/heartbeat", heartbeat, true);
         }
 
+        private string archivedHash = "";
+
+        private void ArchivePolicy(string raw)
+        {
+            if (String.IsNullOrWhiteSpace(raw) || archivedHash == Sha256(raw)) return;
+            string safe = OwnerPolicy.Filter(raw, config.ProfileSid, config.PolicyPath, false);
+            var snapshot = new PolicyResponse { ProfileSid=config.ProfileSid, PolicyJson=safe, Revision=Revision(safe) };
+            var answer = SendJson<Dictionary<string,bool>>("POST", "/api/v1/client/policy-backup", snapshot, true);
+            if (answer == null || !answer.ContainsKey("accepted") || !answer["accepted"])
+                throw new InvalidDataException("Сервер не подтвердил сохранение версии доступов.");
+            archivedHash = Sha256(raw);
+        }
+
         private void SynchronizePolicy()
         {
             PolicyResponse policy = SendJson<PolicyResponse>("GET", "/api/v1/client/policy", null, true);
             if (policy == null) throw new InvalidDataException("Нет ответа с политикой.");
             OwnerPolicy.VerifyResponse(config.ProfileSid, policy.ProfileSid, policy.Revision, Revision(policy.PolicyJson));
             string filtered = OwnerPolicy.Filter(policy.PolicyJson, config.ProfileSid, config.PolicyPath, true);
-            string current = File.ReadAllText(config.PolicyPath, Encoding.UTF8);
-            if (filtered != current && policy.Revision == config.LastAppliedPolicyRevision &&
+            string current = File.Exists(config.PolicyPath) ? File.ReadAllText(config.PolicyPath, Encoding.UTF8) : "";
+            bool restoring = json.Deserialize<Dictionary<string,object>>(filtered).ContainsKey("profileRestoreId");
+            try { ArchivePolicy(current); }
+            catch (Exception error)
+            {
+                // A broken old file or an unavailable archive must not prevent revocation.
+                if (IsUnauthorized(error)) throw;
+                Log("Копия доступов не сохранена: " + HumanError(error));
+                if (filtered == current) throw;
+            }
+            if (current.Length > 0 && filtered != current && policy.Revision == config.LastAppliedPolicyRevision &&
                 Revision(current) != config.LastAppliedLocalHash)
             {
                 appliedRevision = "";
@@ -391,13 +413,15 @@ namespace DistControl.Agent
                 return;
             }
             if (filtered == current && appliedRevision == policy.Revision) return;
-            string saved = OwnerPolicy.Apply(config.ProfileSid, config.PolicyPath, policy.PolicyJson);
+            string saved = OwnerPolicy.Apply(config.ProfileSid, config.PolicyPath, policy.PolicyJson, null,
+                restoring || (current.Length > 0 && archivedHash != Sha256(current)));
             appliedRevision = policy.Revision;
             config.LastAppliedLocalHash = Revision(saved);
             config.LastAppliedPolicyRevision = policy.Revision;
             SaveConfig();
             reportedPolicyConflictRevision = "";
             Log("Получена и применена новая политика " + appliedRevision + ".");
+            ArchivePolicy(saved);
         }
 
         private void ProcessPendingCommand()
@@ -702,6 +726,42 @@ namespace DistControl.Agent
             }
         }
 
+        private string QueueKey(object item)
+        {
+            var map = item as Dictionary<string,object>;
+            object id;
+            if (map != null && map.TryGetValue("EventId", out id) && !String.IsNullOrWhiteSpace(id as string))
+                return (string)id;
+            return "invalid-" + Sha256(json.Serialize(item));
+        }
+
+        private void RejectEvent(string ackPath, object entry, int status)
+        {
+            // Never acknowledge until a durable copy exists. The protected agent
+            // directory is outside the logs uploaded by UploadLogs.
+            string dir = Path.Combine(Path.GetDirectoryName(ackPath), "dead-letter");
+            Directory.CreateDirectory(dir);
+            string raw = json.Serialize(entry);
+            string file = Path.Combine(dir, Sha256(Path.GetFileName(ackPath) + raw) + ".json");
+            if (!File.Exists(file))
+            {
+                string temp = file + "." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    var bytes = Encoding.UTF8.GetBytes(json.Serialize(new {
+                        Utc=DateTime.UtcNow.ToString("o"), Status=status, Event=entry }));
+                    using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        output.Write(bytes,0,bytes.Length);
+                        output.Flush(true);
+                    }
+                    File.Move(temp,file);
+                }
+                finally { if (File.Exists(temp)) File.Delete(temp); }
+            }
+            Log("Отклонено событие таймера (" + status + "). Сохранено в " + file);
+        }
+
         private void UploadTimerEvents()
         {
             if (String.IsNullOrWhiteSpace(config.ProfileSid) || String.IsNullOrWhiteSpace(config.NetworkStatePath)) return;
@@ -720,17 +780,35 @@ namespace DistControl.Agent
                     var state = json.Deserialize<Dictionary<string, object>>(document);
                     object queue;
                     if (state == null || !state.TryGetValue("serverEvents", out queue)) continue;
-                    var events = ((System.Collections.IEnumerable)queue).Cast<Dictionary<string, object>>().ToList();
+                    var events = ((System.Collections.IEnumerable)queue).Cast<object>().ToList();
                     string ack = ReadText(ackPath).Trim();
-                    int acknowledged = events.FindIndex(e => (string)e["EventId"] == ack);
-                    foreach (var entry in events.Skip(acknowledged + 1))
+                    int acknowledged = ack.Length == 0 ? -1 : events.FindIndex(e => QueueKey(e) == ack);
+                    foreach (var item in events.Skip(acknowledged + 1))
                     {
                         if (remaining-- <= 0) return;
-                        entry["ProfileSid"] = config.ProfileSid;
-                        var result = SendJson<Dictionary<string, bool>>("POST", "/api/v1/client/session-events", entry, true);
-                        if (result == null || !result.ContainsKey("accepted"))
-                            throw new InvalidDataException("Сервер не подтвердил событие таймера.");
-                        AtomicWrite(ackPath, Encoding.UTF8.GetBytes((string)entry["EventId"]));
+                        string key = QueueKey(item);
+                        var entry = item as Dictionary<string,object>;
+                        if (entry == null || key.StartsWith("invalid-", StringComparison.Ordinal))
+                            RejectEvent(ackPath, item, 0);
+                        else
+                        {
+                            entry["ProfileSid"] = config.ProfileSid;
+                            try
+                            {
+                                var result = SendJson<Dictionary<string,bool>>("POST", "/api/v1/client/session-events", entry, true);
+                                // accepted=false is a previously committed identical replay.
+                                if (result == null || !result.ContainsKey("accepted"))
+                                    throw new InvalidDataException("Сервер не подтвердил событие таймера.");
+                            }
+                            catch (WebException error)
+                            {
+                                var response = error.Response as HttpWebResponse;
+                                if (response == null || (response.StatusCode != HttpStatusCode.BadRequest &&
+                                    response.StatusCode != HttpStatusCode.Conflict)) throw;
+                                using (response) RejectEvent(ackPath, entry, (int)response.StatusCode);
+                            }
+                        }
+                        AtomicWrite(ackPath, Encoding.UTF8.GetBytes(key));
                     }
                 }
                 catch (Exception error)

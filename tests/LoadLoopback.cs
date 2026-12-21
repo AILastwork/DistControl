@@ -33,6 +33,12 @@ internal sealed class LoadLoopback : IDisposable
         host.Start();
     }
 
+    public string Snapshot()
+    {
+        var field = typeof(ServerHost).GetField("store", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        return ((ServerStore)field.GetValue(host)).CreateBackup("load-test");
+    }
+
     public void Interrupt()
     {
         host.Dispose();

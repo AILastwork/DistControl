@@ -33,7 +33,7 @@ jobs:
         run: .\tools\Build-CentralComponents.ps1
       - name: Server and updater scenario regressions
         run: |
-          try { .\tests\WindowsScenarios.ps1 }
+          try { .\tests\WindowsScenarios.ps1 -SessionLoad:($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') }
           catch {
             Write-Host "::error::$($_.Exception.GetBaseException().Message) at $($_.ScriptStackTrace -replace '[\r\n]+',' ')"
             throw

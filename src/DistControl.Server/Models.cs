@@ -99,6 +99,7 @@ namespace DistControl.Server
 
     public sealed class OpenSession : SessionEvent
     {
+        public string Status = "";
         public string TimerDeadlineUtc = "";
         public long IntervalSequence;
         public int TimerRemainingSeconds;
@@ -229,8 +230,14 @@ namespace DistControl.Server
         public string PolicyJson = "";
     }
 
+    public sealed class PolicyVersion
+    {
+        public string ProfileSid = "", CreatedUtc = "", Revision = "";
+    }
+
     public sealed class PolicyUpdateRequest
     {
+        public string RestoreVersion = "";
         public string ExpectedRevision = "";
         public string PolicyJson = "";
         public string Actor = "";

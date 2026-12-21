@@ -32,6 +32,190 @@ namespace DistControl.Server
                     throw new InvalidDataException("Database directory cannot be a junction or symbolic link.");
         }
 
+        // Only the service owns a long-lived connection. Standalone maintenance
+        // tools must release the database between calls (including restore).
+        private LocalDatabase writer;
+
+        public void StartWriter()
+        {
+            writer = new LocalDatabase(path);
+            try
+            {
+                if (writer.Scalar("PRAGMA journal_mode=WAL") != "wal")
+                    throw new IOException("SQLite WAL unavailable.");
+                writer.Execute("PRAGMA synchronous=FULL");
+            }
+            catch { CloseWriter(); throw; }
+        }
+
+        public void CloseWriter()
+        {
+            if (writer != null) writer.Dispose();
+            writer = null;
+        }
+
+        private T ReadSql<T>(Func<LocalDatabase,T> read)
+        {
+            if (writer != null) return read(writer);
+            using (var db = new LocalDatabase(path)) return read(db);
+        }
+
+        private void MigrateEvents(LocalDatabase db, string version)
+        {
+            if (version == "3") return;
+            db.Execute(@"CREATE TABLE IF NOT EXISTS events(
+                id TEXT NOT NULL UNIQUE, session TEXT NOT NULL, seq INTEGER NOT NULL,
+                client TEXT NOT NULL, sid TEXT NOT NULL, hub TEXT NOT NULL, port INTEGER NOT NULL,
+                op TEXT NOT NULL, received TEXT NOT NULL, digest TEXT NOT NULL, payload TEXT NOT NULL,
+                UNIQUE(session,seq))");
+            db.Execute(@"CREATE TABLE IF NOT EXISTS event_receipts(
+                id TEXT PRIMARY KEY,session TEXT NOT NULL,received TEXT NOT NULL,digest TEXT NOT NULL) WITHOUT ROWID");
+            db.Execute("CREATE INDEX IF NOT EXISTS closed_sessions ON event_receipts(session)");
+            db.Execute("CREATE INDEX IF NOT EXISTS by_operation ON events(session,op,seq)");
+            db.Execute("CREATE INDEX IF NOT EXISTS retention ON events(op,received)");
+            db.Execute(@"CREATE TABLE IF NOT EXISTS heads(client TEXT,hub TEXT,port INTEGER,
+                started TEXT NOT NULL,session TEXT NOT NULL, PRIMARY KEY(client,hub,port))");
+            db.Execute("CREATE INDEX IF NOT EXISTS by_session ON heads(session)");
+            db.Execute(@"CREATE TABLE IF NOT EXISTS policy_versions(
+                client TEXT NOT NULL,sid TEXT NOT NULL,revision TEXT NOT NULL,created TEXT NOT NULL,
+                payload TEXT NOT NULL, UNIQUE(client,sid,revision))");
+            if (version == "2")
+            {
+                int migrated = 0;
+                foreach (var raw in db.Query("SELECT payload FROM records WHERE collection='SessionEvents' ORDER BY position"))
+                {
+                    InsertEvent(db, json.Deserialize<SessionEvent>(raw));
+                    migrated++;
+                }
+                if (migrated.ToString() != db.Scalar("SELECT size FROM collections WHERE name='SessionEvents'"))
+                    throw new InvalidDataException("Session event migration mismatch");
+                db.Execute("DELETE FROM records WHERE collection='SessionEvents'");
+                db.Execute("DELETE FROM collections WHERE name='SessionEvents'");
+            }
+            db.Execute("PRAGMA user_version=3");
+            db.Execute("UPDATE state SET generation=?", Guid.NewGuid().ToString("N"));
+        }
+
+        private void InsertEvent(LocalDatabase db, SessionEvent e)
+        {
+            string payload = json.Serialize(e);
+            db.Execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?)", e.EventId, e.SessionId,
+                e.Sequence.ToString(), e.ClientId, e.ProfileSid, e.HubId, e.UsbPort.ToString(),
+                e.Operation, e.ReceivedUtc, ServerStore.Hash(payload), payload);
+            if (e.Operation == "start")
+                db.Execute(@"INSERT OR REPLACE INTO heads SELECT ?,?,?,?,? WHERE NOT EXISTS
+                    (SELECT 1 FROM heads WHERE client=? AND hub=? AND port=? AND started>?)",
+                    e.ClientId,e.HubId,e.UsbPort.ToString(),e.EventUtc,e.SessionId,
+                    e.ClientId,e.HubId,e.UsbPort.ToString(),e.EventUtc);
+        }
+
+        public bool IsReplay(SessionEvent e)
+        {
+            return ReadSql(db => {
+                string duplicate = db.Query(@"SELECT received || '|' || digest FROM events WHERE id=?
+                    UNION ALL SELECT received || '|' || digest FROM event_receipts WHERE id=?", e.EventId,e.EventId).SingleOrDefault();
+                if (duplicate != null)
+                {
+                    var fields = duplicate.Split('|');
+                    e.ReceivedUtc = fields[0];
+                    if (ServerStore.Hash(json.Serialize(e)) != fields[1])
+                        throw new InvalidOperationException("Идентификатор события уже использован.");
+                    return true;
+                }
+                if (db.Query("SELECT 1 FROM event_receipts WHERE session=? LIMIT 1",e.SessionId).Any())
+                    throw new InvalidOperationException("Сеанс уже архивирован.");
+                if (db.Query(@"SELECT 1 FROM events WHERE session=? AND
+                    (client<>? OR sid<>? OR hub<>? OR port<>? OR seq=?) LIMIT 1",
+                    e.SessionId,e.ClientId,e.ProfileSid,e.HubId,e.UsbPort.ToString(),e.Sequence.ToString()).Any())
+                    throw new InvalidOperationException("Конфликт события с сохранённым сеансом.");
+                return false;
+            });
+        }
+
+        public List<SessionEvent> Page(int offset, int count)
+        {
+            return ReadSql(db => db.Query("SELECT payload FROM events ORDER BY rowid LIMIT ? OFFSET ?",
+                count.ToString(),offset.ToString()).Select(json.Deserialize<SessionEvent>).ToList());
+        }
+
+        public List<SessionEvent> Current()
+        {
+            return ReadSql(db => db.Query(@"SELECT e.payload FROM heads h CROSS JOIN events e
+                WHERE e.session=h.session AND
+                (e.op='start' OR e.seq=(SELECT max(seq) FROM events WHERE session=h.session AND op='extend'))
+                AND NOT EXISTS(SELECT 1 FROM events WHERE session=h.session AND op='stop')")
+                .Select(json.Deserialize<SessionEvent>).ToList());
+        }
+
+        // The verified snapshot contains all payloads. Only compact replay receipts
+        // survive for archived sessions. Keep the latest port head to prevent revival.
+        public void Rotate()
+        {
+            string cutoff = DateTime.UtcNow.AddDays(-365).ToString("o");
+            ReadSql(db => {
+                db.Execute("BEGIN IMMEDIATE");
+                try
+                {
+                    if (db.Scalar("SELECT generation FROM state") != generation)
+                        throw new IOException("Stale event writer.");
+                    db.Execute(@"CREATE TEMP TABLE IF NOT EXISTS retiring(session TEXT PRIMARY KEY)");
+                    db.Execute(@"INSERT INTO retiring SELECT DISTINCT e.session FROM events e
+                        WHERE e.op='stop' AND e.received < ? AND NOT EXISTS(
+                            SELECT 1 FROM events recent WHERE recent.session=e.session AND recent.received>=?)
+                        LIMIT 5000", cutoff, cutoff);
+                    db.Execute(@"INSERT INTO event_receipts SELECT id,session,received,digest FROM events
+                        WHERE session IN (SELECT session FROM retiring)");
+                    db.Execute("DELETE FROM events WHERE session IN (SELECT session FROM retiring)");
+                    db.Execute("DELETE FROM retiring");
+                    db.Execute("COMMIT");
+                }
+                catch { db.Execute("ROLLBACK"); throw; }
+                return true;
+            });
+        }
+
+        public void SaveVersion(ClientRecord client, string payload)
+        {
+            string revision = ServerStore.Hash(payload);
+            ReadSql(db => {
+                db.Execute("BEGIN IMMEDIATE");
+                try
+                {
+                    if (db.Scalar("SELECT generation FROM state") != generation)
+                        throw new IOException("Stale policy writer.");
+                    string newest = db.Query(@"SELECT revision FROM policy_versions WHERE client=? AND sid=?
+                        ORDER BY rowid DESC LIMIT 1",client.Id,client.ProfileSid).SingleOrDefault();
+                    if (newest == revision)
+                    {
+                        db.Execute("COMMIT");
+                        return true;
+                    }
+                    db.Execute("INSERT OR REPLACE INTO policy_versions VALUES(?,?,?,?,?)",
+                        client.Id, client.ProfileSid, revision, DateTime.UtcNow.ToString("o"), payload);
+                    db.Execute(@"DELETE FROM policy_versions WHERE rowid IN
+                        (SELECT rowid FROM policy_versions WHERE client=? AND sid=? ORDER BY rowid DESC LIMIT -1 OFFSET 50)",
+                        client.Id,client.ProfileSid);
+                    db.Execute("COMMIT");
+                }
+                catch { db.Execute("ROLLBACK"); throw; }
+                return true;
+            });
+        }
+
+        public List<PolicyVersion> Versions(ClientRecord client)
+        {
+            return ReadSql(db => db.Query(@"SELECT created || '|' || revision FROM policy_versions
+                WHERE client=? AND sid=? ORDER BY rowid DESC",client.Id,client.ProfileSid)
+                .Select(line => new PolicyVersion { CreatedUtc=line.Split('|')[0], Revision=line.Split('|')[1],
+                    ProfileSid=client.ProfileSid }).ToList());
+        }
+
+        public string Version(ClientRecord client, string revision)
+        {
+            return ReadSql(db => db.Query(@"SELECT payload FROM policy_versions
+                WHERE client=? AND sid=? AND revision=?",client.Id,client.ProfileSid,revision).SingleOrDefault());
+        }
+
         public ServerData Open(string legacy)
         {
             if (!File.Exists(path))
@@ -57,16 +241,19 @@ namespace DistControl.Server
                 throw new InvalidDataException("Database file cannot be a symbolic link.");
             using (var db = new LocalDatabase(path))
             {
-                db.Execute("BEGIN");
+                db.Execute("BEGIN IMMEDIATE");
                 string version = db.Scalar("PRAGMA user_version");
-                if ((version != "1" && version != "2") || db.Scalar("PRAGMA quick_check") != "ok" ||
+                if ((version != "1" && version != "2" && version != "3") || db.Scalar("PRAGMA quick_check") != "ok" ||
                     db.Query("PRAGMA foreign_key_check").Any())
                     throw new InvalidDataException("Unsupported or damaged DistControl.db.");
+                MigrateEvents(db,version);
+                if (db.Scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('heads','events','policy_versions','event_receipts')") != "4")
+                    throw new InvalidDataException("Incomplete event or policy version schema.");
                 generation = db.Scalar("SELECT generation FROM state");
                 committed = Read(db);
                 if (db.Scalar("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='timer_settings'") == "1")
                     savedTimer = db.Query("SELECT payload FROM timer_settings WHERE id=1").Single();
-                if (committed.ContainsKey("SessionEvents") != (version == "2"))
+                if (committed.ContainsKey("SessionEvents"))
                     throw new InvalidDataException("Inconsistent database schema version.");
                 var result = Restore();
                 Validate(result);
@@ -95,6 +282,7 @@ namespace DistControl.Server
         {
             Validate(initial);
             var rows = Snapshot(initial);
+            rows.Add("SessionEvents", Serialize(initial.SessionEvents));
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
@@ -128,7 +316,6 @@ namespace DistControl.Server
         {
             return new Dictionary<string, string[]> {
                 { "Clients", Serialize(value.Clients) }, { "PendingEnrollments", Serialize(value.PendingEnrollments) },
-                { "SessionEvents", History("SessionEvents", value.SessionEvents, firstSessionEvent) },
                 { "Logs", History("Logs", value.Logs, firstLog) }, { "Updates", Serialize(value.Updates) },
                 { "Audit", History("Audit", value.Audit, firstAudit) }, { "Commands", Serialize(value.Commands) },
                 { "Hubs", new [] { json.Serialize(value.Hubs) } }
@@ -139,13 +326,11 @@ namespace DistControl.Server
         // are trimmed. Reuse unchanged prefixes on every heartbeat.
         private CentralLogRecord firstLog;
         private AuditRecord firstAudit;
-        private SessionEvent firstSessionEvent;
 
         private void TrackHistory(ServerData data)
         {
             firstLog = data.Logs.FirstOrDefault();
             firstAudit = data.Audit.FirstOrDefault();
-            firstSessionEvent = data.SessionEvents.FirstOrDefault();
         }
 
         private string[] History<T>(string name, List<T> items, T first) where T : class
@@ -185,9 +370,6 @@ namespace DistControl.Server
                 Timers = savedTimer == null ? new TimerSettings() : json.Deserialize<TimerSettings>(savedTimer),
                 Clients = committed["Clients"].Select(json.Deserialize<ClientRecord>).ToList(),
                 PendingEnrollments = committed["PendingEnrollments"].Select(json.Deserialize<PendingEnrollmentRecord>).ToList(),
-                SessionEvents = committed.ContainsKey("SessionEvents")
-                    ? committed["SessionEvents"].Select(json.Deserialize<SessionEvent>).ToList()
-                    : new List<SessionEvent>(),
                 Logs = committed["Logs"].Select(json.Deserialize<CentralLogRecord>).ToList(),
                 Updates = committed["Updates"].Select(json.Deserialize<UpdateRecord>).ToList(),
                 Audit = committed["Audit"].Select(json.Deserialize<AuditRecord>).ToList(),
@@ -205,30 +387,36 @@ namespace DistControl.Server
                     db.Execute("INSERT OR REPLACE INTO records VALUES(?,?,?)", name, i.ToString(), after[i]);
         }
 
-        public void Save(ServerData value)
+        public void Save(ServerData value, SessionEvent entry = null, int heartbeatIndex = -1)
         {
-            var next = Snapshot(value);
+            var next = committed;
+            if (heartbeatIndex >= 0)
+            {
+                // A heartbeat changes a single registration. Copy only the array
+                // of references so a failed commit still restores the old row.
+                next = new Dictionary<string,string[]>(committed);
+                var clients = (string[])committed["Clients"].Clone();
+                clients[heartbeatIndex] = json.Serialize(value.Clients[heartbeatIndex]);
+                next["Clients"] = clients;
+            }
+            else if (value != null) next = Snapshot(value);
             string revision = Guid.NewGuid().ToString("N");
-            using (var db = new LocalDatabase(path))
+            var db = writer ?? new LocalDatabase(path);
+            try
             {
                 db.Execute("BEGIN IMMEDIATE");
                 if (db.Scalar("SELECT generation FROM state") != generation)
                     throw new IOException("DistControl.db was changed by another writer. Restart the service.");
+                if (entry != null) InsertEvent(db, entry);
                 foreach (var pair in next)
                 {
-                    string[] previous;
-                    if (!committed.TryGetValue(pair.Key, out previous))
-                    {
-                        db.Execute("INSERT INTO collections VALUES(?,0)", pair.Key);
-                        db.Execute("PRAGMA user_version=2");
-                        previous = new string[0];
-                    }
+                    string[] previous = committed[pair.Key];
                     if (Object.ReferenceEquals(previous, pair.Value)) continue;
                     WriteRows(db, pair.Key, previous, pair.Value);
                     if (previous.Length != pair.Value.Length)
                         db.Execute("UPDATE collections SET size=? WHERE name=?", pair.Value.Length.ToString(), pair.Key);
                 }
-                string timer = json.Serialize(value.Timers);
+                string timer = value == null ? savedTimer : json.Serialize(value.Timers);
                 if (timer != savedTimer && value.Timers.Revision != "default")
                 {
                     db.Execute("CREATE TABLE IF NOT EXISTS timer_settings(id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL)");
@@ -239,8 +427,14 @@ namespace DistControl.Server
                 savedTimer = timer;
                 committed = next;
                 generation = revision;
-                TrackHistory(value);
+                if (value != null) TrackHistory(value);
             }
+            catch
+            {
+                try { db.Execute("ROLLBACK"); } catch { CloseWriter(); }
+                throw;
+            }
+            finally { if (db != writer) db.Dispose(); }
         }
     }
 }

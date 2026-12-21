@@ -42,6 +42,7 @@ namespace DistControl.CentralAdmin
         public string Operation = "", Reason = "", PublicIp = "";
         public long Sequence = 0, IntervalSequence = 0;
         public int UsbPort = 0, TimerLimitMinutes = 0;
+        public string Status = "";
         public int? TimerRemainingSeconds = null;
     }
 
@@ -116,12 +117,19 @@ namespace DistControl.CentralAdmin
 
     public sealed class PolicyResponse
     {
+        public string ProfileSid = "";
         public string Revision = "";
         public string PolicyJson = "";
     }
 
+    public sealed class PolicyVersion
+    {
+        public string ProfileSid = "", CreatedUtc = "", Revision = "";
+    }
+
     public sealed class PolicyUpdateRequest
     {
+        public string RestoreVersion = "";
         public string ExpectedRevision = "";
         public string PolicyJson = "";
         public bool ConfirmMassExpansion = false;
@@ -413,9 +421,9 @@ namespace DistControl.CentralAdmin
             sessionsGrid.Columns.Add("Hub", "Концентратор");
             sessionsGrid.Columns.Add("Port", "Порт");
             sessionsGrid.Columns.Add("Limit", "Лимит, мин");
-            sessionsGrid.Columns.Add("Remaining", "Осталось");
+            sessionsGrid.Columns.Add("Remaining", "Остаток или статус");
             sessionsGrid.Columns.Add("Vpn", "VPN");
-            sessionsGrid.Columns["Remaining"].Width = 175;
+            sessionsGrid.Columns["Remaining"].Width = 245;
             sessionsPage.Controls.Add(sessionsGrid);
             sessionsPage.Controls.Add(sessionStatus);
             var actions = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden };
@@ -503,6 +511,9 @@ namespace DistControl.CentralAdmin
             tools.Items.Add(new ToolStripSeparator());
             tools.Items.Add(edit);
             tools.Items.Add(import);
+            var history = new ToolStripButton("История доступов");
+            history.Click += async delegate { await ImportPolicyAsync(true); };
+            tools.Items.Add(history);
             tools.Items.Add(timer);
             tools.Items.Add(logs);
             tools.Items.Add(new ToolStripSeparator());
@@ -784,13 +795,13 @@ namespace DistControl.CentralAdmin
                     Profiles = source.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null),
                     Pending = source.Json<List<PendingEnrollmentSummary>>("GET", "/api/v1/admin/enrollments", null)
                         .Count(r => r.Status == "Ожидает решения"),
-                    Open = source.Json<List<SessionSnapshot>>("GET", "/api/v1/admin/open-sessions", null).Count
+                    Open = source.Json<List<SessionSnapshot>>("GET", "/api/v1/admin/open-sessions", null).Count(s => s.Status == "active")
                 });
                 if (source != api || IsDisposed) return;
                 overviewClients = result.Profiles;
                 var hosts = overviewClients.GroupBy(c => c.MachineName, StringComparer.OrdinalIgnoreCase).ToList();
                 int online = hosts.Count(g => g.Any(c => c.Online));
-                overviewInfo.Text = String.Format("ПК: {0}   Онлайн: {1}   Офлайн: {2}   Заявок: {3}   Открытых сессий: {4}   На {5:T}",
+                overviewInfo.Text = String.Format("ПК: {0}   Онлайн: {1}   Офлайн: {2}   Заявок: {3}   Активных сессий: {4}   На {5:T}",
                     hosts.Count, online, hosts.Count - online, result.Pending, result.Open, DateTime.Now);
                 BindOverview();
             }
@@ -802,7 +813,7 @@ namespace DistControl.CentralAdmin
         {
             var row = sessionsGrid.CurrentRow;
             var item = row == null ? null : row.Tag as SessionSnapshot;
-            if (item == null || api == null || item.IntervalSequence <= 0 || !item.TimerRemainingSeconds.HasValue)
+            if (item == null || api == null || item.Status != "active" || item.IntervalSequence <= 0 || !item.TimerRemainingSeconds.HasValue)
             {
                 SetOperationResult("Выберите подтверждённую сессию.");
                 return;
@@ -850,7 +861,8 @@ namespace DistControl.CentralAdmin
                 var session = (SessionSnapshot)row.Tag;
                 if (session == null) continue;
                 int? seconds = session.TimerRemainingSeconds - elapsed;
-                row.Cells["Remaining"].Value = !seconds.HasValue ? "Нет данных" :
+                row.Cells["Remaining"].Value = session.Status == "unconfirmed" ? "Отключение не подтверждено" :
+                    session.Status == "offline" ? "Нет связи" : !seconds.HasValue ? "Нет данных" :
                     seconds <= 0 ? "Срок истёк, ждём STOP" : TimeSpan.FromSeconds(seconds.Value).ToString(@"hh\:mm\:ss");
             }
         }
@@ -863,7 +875,7 @@ namespace DistControl.CentralAdmin
             try
             {
                 var sessions = await Task.Run(delegate {
-                    return current.Json<List<SessionSnapshot>>("GET", "/api/v1/admin/open-sessions", null);
+                    return current.Json<List<SessionSnapshot>>("GET", "/api/v1/admin/open-sessions?includeUnconfirmed=1", null);
                 });
                 if (IsDisposed || current != api) return;
                 var rows = sessionsGrid.Rows.Cast<DataGridViewRow>().ToDictionary(r => ((SessionSnapshot)r.Tag).SessionId);
@@ -882,7 +894,7 @@ namespace DistControl.CentralAdmin
                 foreach (var old in rows.Values) sessionsGrid.Rows.Remove(old);
                 snapshotAge.Restart();
                 RenderCountdown();
-                sessionStatus.Text = "Открытых сессий по журналу: " + sessions.Count + ". Обновлено " + DateTime.Now.ToString("T");
+                sessionStatus.Text = "Активны: " + sessions.Count(s => s.Status == "active") + " · Требуют проверки: " + sessions.Count(s => s.Status != "active") + ". Обновлено " + DateTime.Now.ToString("T");
             }
             catch (Exception error)
             {
@@ -1496,11 +1508,15 @@ namespace DistControl.CentralAdmin
                 foreach (object ruleValue in rules)
                 {
                     Dictionary<string, object> rule = ruleValue as Dictionary<string, object>;
-                    object endpointValue;
-                    string endpoint = rule != null && rule.TryGetValue("endpoint", out endpointValue)
-                        ? Convert.ToString(endpointValue, CultureInfo.InvariantCulture) : "";
-                    if (String.IsNullOrWhiteSpace(endpoint)) continue;
-                    foreach (string principal in principals) result.Add(principal + "\u001f" + endpoint.Trim());
+                    if (rule == null) continue;
+                    var identity = new List<string>();
+                    foreach (var key in new[] { "endpoint", "hubIp", "serial" })
+                    {
+                        object value;
+                        identity.Add(rule.TryGetValue(key, out value) ? (value as string ?? "").Trim() : "");
+                    }
+                    if (identity[0].Length == 0 && identity[2].Length == 0) continue;
+                    foreach (string principal in principals) result.Add(principal + "\u001f" + String.Join("\u001f",identity));
                 }
             }
             return result;
@@ -1566,38 +1582,67 @@ namespace DistControl.CentralAdmin
             finally { SetBusy(false, null); }
         }
 
-        private async Task ImportPolicyAsync()
+        private async Task ImportPolicyAsync(bool history = false)
         {
             ClientSummary client = SelectedClient();
             if (client == null) return;
-
-            string path;
-            using (OpenFileDialog dialog = new OpenFileDialog())
-            {
-                dialog.Title = "Выберите резервный allow.json";
-                dialog.Filter = "Политика DistControl (allow.json;*.json)|allow.json;*.json|Все файлы (*.*)|*.*";
-                dialog.CheckFileExists = true;
-                dialog.Multiselect = false;
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                path = dialog.FileName;
-            }
-
-            SetBusy(true, "Проверяем резервную политику для " + client.MachineName + "…");
+            string route = "/api/v1/admin/clients/" + client.Id;
+            string path, imported, revision = "";
+            var source = api;
+            SetBusy(true, "Проверяем доступы " + client.UserName + " на " + client.MachineName + "…");
             try
             {
-                string imported = File.ReadAllText(path, Encoding.UTF8);
-                PolicyResponse current = await Task.Run(delegate
+                if (history)
                 {
-                    return api.Json<PolicyResponse>("GET", "/api/v1/admin/clients/" + client.Id + "/policy", null);
-                });
+                    var versions = await Task.Run(() => source.Json<List<PolicyVersion>>("GET",route+"/policy-history",null));
+                    if (versions.Count == 0) throw new InvalidOperationException("Агент ещё не передал копию доступов.");
+                    using (var form = new Form { Text = client.UserName + " · " + client.MachineName,
+                        Width=560, Height=380, StartPosition=FormStartPosition.CenterParent })
+                    {
+                        var list = new ListBox { Dock=DockStyle.Fill };
+                        foreach (var v in versions)
+                        {
+                            if (v.ProfileSid != client.ProfileSid) throw new InvalidDataException("SID копии не совпадает.");
+                            list.Items.Add(DateTimeOffset.Parse(v.CreatedUtc).ToLocalTime().ToString("g")+"    "+v.Revision.Substring(0,16));
+                        }
+                        list.SelectedIndex=0;
+                        var preview = new Button { Dock=DockStyle.Bottom, Height=36, Text="Сравнить с политикой сервера", DialogResult=DialogResult.OK };
+                        form.Controls.Add(list);
+                        form.Controls.Add(preview);
+                        if (form.ShowDialog(this)!=DialogResult.OK || list.SelectedIndex<0) return;
+                        revision=versions[list.SelectedIndex].Revision;
+                        path=list.SelectedItem.ToString();
+                    }
+                }
+                else
+                {
+                    using (var dialog = new OpenFileDialog { Title="Выберите резервный allow.json",
+                        Filter="Политика DistControl|*.json|Все файлы|*.*", CheckFileExists=true })
+                    {
+                        if (dialog.ShowDialog(this)!=DialogResult.OK) return;
+                        path=dialog.FileName;
+                    }
+                }
+                var current = await Task.Run(() => source.Json<PolicyResponse>("GET",route+"/policy",null));
+                if (current.ProfileSid != client.ProfileSid || String.IsNullOrEmpty(current.ProfileSid))
+                    throw new InvalidDataException("Не подтверждён SID выбранного профиля.");
+                if (history)
+                {
+                    var version = await Task.Run(() => source.Json<PolicyResponse>("GET",route+"/policy-history/"+revision,null));
+                    if (version.ProfileSid != current.ProfileSid || version.Revision != current.Revision)
+                        throw new InvalidOperationException("Данные профиля изменились. Повторите сравнение.");
+                    imported = version.PolicyJson;
+                }
+                else imported = File.ReadAllText(path, Encoding.UTF8);
                 PolicyChangeSummary summary = SummarizePolicyChange(current.PolicyJson, imported);
                 string message =
                     "Восстановить выбранный allow.json на компьютере «" + client.MachineName + "»?\r\n\r\n" +
-                    "Разрешений сейчас: " + summary.BeforeCount + "\r\n" +
+                    client.UserName + " · " + client.ProfileSid + "\r\nРазрешений на сервере: " + summary.BeforeCount + "\r\n" +
                     "Разрешений будет: " + summary.AfterCount + "\r\n" +
                     "Добавится: " + summary.AddedCount + "\r\n" +
                     "Удалится: " + summary.RemovedCount + "\r\n\r\n" +
-                    "Файл: " + path;
+                    (history ? "Версия: " : "Файл: ") + path +
+                    "\r\nВосстановление может вернуть отозванные права. Локальные изменения могут отличаться от серверной политики.";
                 if (MessageBox.Show(this, message, "Восстановление политики",
                     MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                     MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
@@ -1611,13 +1656,14 @@ namespace DistControl.CentralAdmin
                 PolicyUpdateRequest request = new PolicyUpdateRequest
                 {
                     ExpectedRevision = current.Revision,
-                    PolicyJson = imported,
+                    RestoreVersion = revision,
+                    PolicyJson = history ? "" : imported,
                     ConfirmMassExpansion = summary.IsMassExpansion
                 };
                 SetBusy(true, "Восстанавливаем политику на сервере…");
                 await Task.Run(delegate
                 {
-                    api.Json<PolicyResponse>("PUT", "/api/v1/admin/clients/" + client.Id + "/policy", request);
+                    source.Json<PolicyResponse>("PUT", route+"/policy", request);
                 });
                 await RefreshClientsAsync();
                 SetOperationResult("Резервный allow.json сохранён на сервере и ожидает применения клиентом.");

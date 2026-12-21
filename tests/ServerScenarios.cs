@@ -336,7 +336,9 @@ internal static class ServerScenarios
         var start = Session(sid, Guid.NewGuid().ToString("D"), 1, "start", 10);
         var extend = Session(sid, start.SessionId, 2, "extend", 15);
         start.TimerLimitMinutes = extend.TimerLimitMinutes = 7;
-        File.WriteAllText(queue, serializer.Serialize(new { serverEvents = new[] { start, extend } }));
+        var invalid = Session(sid,start.SessionId,0,"invalid",1);
+        var conflict = Session(sid,start.SessionId,1,"start",12);
+        File.WriteAllText(queue, serializer.Serialize(new { serverEvents = new[] { invalid,start,conflict,extend } }));
         var socket = new TcpListener(IPAddress.Loopback, 0);
         socket.Start();
         string prefix = "http://127.0.0.1:" + ((IPEndPoint)socket.LocalEndpoint).Port + "/";
@@ -353,9 +355,19 @@ internal static class ServerScenarios
             });
             type.GetField("token", flags).SetValue(worker, agent.ClientToken);
             var upload = type.GetMethod("UploadTimerEvents", flags);
-            upload.Invoke(worker, null);
             string ack = Path.Combine(root, "usage-sync-abcd.json.ack");
+            var cfg = (DistControl.Agent.AgentConfig)type.GetField("config",flags).GetValue(worker);
+            cfg.ServerUrl = prefix+"unavailable/";
+            upload.Invoke(worker,null);
+            Check(!File.Exists(ack) && !Directory.Exists(Path.Combine(root,"dead-letter")), "Transport error consumed queue");
+            cfg.ServerUrl = prefix;
+            File.WriteAllText(Path.Combine(root,"dead-letter"),"blocked directory");
+            upload.Invoke(worker,null);
+            Check(!File.Exists(ack), "Skipped event despite quarantine write failure");
+            File.Delete(Path.Combine(root,"dead-letter"));
+            upload.Invoke(worker, null);
             Check(File.Exists(ack) && File.ReadAllText(ack) == extend.EventId, "Agent did not acknowledge durable events");
+            Check(Directory.GetFiles(Path.Combine(root,"dead-letter"),"*.json").Length==2,"400 and 409 must be quarantined");
             File.Delete(ack);
             upload.Invoke(worker, null);
             Check(File.ReadAllText(ack) == extend.EventId, "Agent did not acknowledge replay");
@@ -372,15 +384,18 @@ internal static class ServerScenarios
             Check(reopened.ListOpenSessionsAt(at.AddSeconds(tick)).Single().TimerRemainingSeconds == Math.Max(0, 420 - tick),
                 "Unexpected timer countdown at second " + tick);
         Check(reopened.ListOpenSessionsAt(at.AddMilliseconds(419999)).Single().TimerRemainingSeconds == 1, "Rounded down early");
+        Check(reopened.ListOpenSessionsAt(at.AddSeconds(420)).Single().Status=="expired","Missing expired status");
+        Check(reopened.ListOpenSessionsAt(at.AddSeconds(720)).Single().Status=="unconfirmed","Orphan remained active");
         Check(original.SequenceEqual(File.ReadAllBytes(database)), "Countdown rewrote SQLite");
         byte[] package = new byte[] { 1, 2, 3 };
         var published = reopened.PublishUpdate("1.2.3", package, "", Admin);
-        Check(reopened.BackupHours() == 0, "Backup schedule must be opt-in");
+        Check(reopened.BackupHours() == 24, "Fresh server must back up daily");
         reopened.SetBackupHours(4, Admin);
         reopened.BackupIfDue();
         reopened.BackupIfDue();
         Check(Directory.GetDirectories(Path.Combine(root, "backups"), "auto-*").Length == 1, "Duplicate scheduled snapshot");
         reopened.SetBackupHours(0, Admin);
+        Check(new ServerStore(root).BackupHours()==0,"Explicitly disabled schedule was reset");
         var snapshot = reopened.CreateBackup(Admin);
         Check(File.ReadAllBytes(Path.Combine(snapshot, "packages", published.FileName)).SequenceEqual(package), "Missing backup package");
         var restored = new ServerStore(snapshot);
@@ -392,6 +407,9 @@ internal static class ServerScenarios
         var fresh = Session(sid, Guid.NewGuid().ToString("D"), 1, "start", 0);
         fresh.EventUtc = DateTimeOffset.UtcNow.ToString("o");
         reopened.AppendSessionEvent(agent.ClientId, agent.ClientToken, fresh);
+        Check(reopened.ListOpenSessionsAt(DateTimeOffset.UtcNow.AddSeconds(91)).Single().Status=="offline","Missing heartbeat marked active");
+        reopened.Heartbeat(agent.ClientId,agent.ClientToken,new HeartbeatRequest(),"127.0.0.1");
+        Check(reopened.ListOpenSessions().Single().Status=="active","Live session marked stale");
         var change = new ClientCommandResponse { SessionId = fresh.SessionId, Type = "SET_TIMER", Minutes = 2, IntervalSequence = 1 };
         var queued = reopened.QueueTimer(agent.ClientId, change, Admin);
         var delivered = reopened.GetPendingCommand(agent.ClientId, agent.ClientToken);
@@ -408,11 +426,87 @@ internal static class ServerScenarios
         Console.WriteLine("SQLite timer policy, agent delivery, replay and deadline passed.");
     }
 
+    private static void PolicyVersions(string root)
+    {
+        var store = new ServerStore(root);
+        var a = Register(store,"pc","alpha");
+        var b = Register(store,"pc","beta","S-1-5-21-10-20-30-1002");
+        var before = store.GetPolicyForAdmin(a.ClientId);
+        var peer = store.GetPolicyForAdmin(b.ClientId);
+        string text = "{\"userAssignments\":[{\"users\":[\"alpha\"],\"allowedDevices\":[{\"endpoint\":\"H.1\",\"vpnProfile\":\"v\"}]}],\"vpnProfiles\":[{\"id\":\"v\",\"name\":\"office\"}],\"timerLimitMinutes\":42}";
+        var snapshot = new PolicyResponse { ProfileSid=before.ProfileSid, PolicyJson=text, Revision=ServerStore.PolicyRevision(text) };
+        Reject<InvalidDataException>(()=>store.BackupPolicy(b.ClientId,b.ClientToken,snapshot));
+        Reject<UnauthorizedAccessException>(()=>store.BackupPolicy(a.ClientId,b.ClientToken,snapshot));
+        foreach (var bad in new[]{text.Replace("alpha","beta"),text.Replace("name","password")})
+            Reject<InvalidDataException>(()=>store.BackupPolicy(a.ClientId,a.ClientToken,new PolicyResponse {
+                ProfileSid=before.ProfileSid, PolicyJson=bad, Revision=ServerStore.PolicyRevision(bad) }));
+        for (int n=0;n<52;n++)
+        {
+            snapshot.PolicyJson = text.Replace("H.1","H."+n);
+            snapshot.Revision = ServerStore.PolicyRevision(snapshot.PolicyJson);
+            store.BackupPolicy(a.ClientId,a.ClientToken,snapshot);
+        }
+        store.BackupPolicy(a.ClientId,a.ClientToken,snapshot);
+        store = new ServerStore(root);
+        var history = store.PolicyHistory(a.ClientId);
+        Check(history.Count==50 && !store.PolicyHistory(b.ClientId).Any(),"History scope or cap");
+        string version = history[0].Revision;
+        Reject<System.Collections.Generic.KeyNotFoundException>(()=>store.PreviewVersion(b.ClientId,version));
+        var preview = store.PreviewVersion(a.ClientId,version);
+        Check(preview.PolicyJson.Contains("H.51") && preview.PolicyJson.Contains("office") &&
+            !preview.PolicyJson.Contains("timerLimitMinutes") && store.GetPolicyForAdmin(a.ClientId).Revision==before.Revision,
+            "Archive applied automatically or changed timer");
+        var request = new PolicyUpdateRequest { RestoreVersion=version,ExpectedRevision=before.Revision,Actor=Admin };
+        var restored = store.UpdatePolicy(a.ClientId,request);
+        Reject<InvalidOperationException>(()=>store.UpdatePolicy(a.ClientId,request));
+        Check(restored.PolicyJson.Contains("H.51") && store.GetPolicyForAdmin(b.ClientId).Revision==peer.Revision &&
+            store.ListAudit(100).Any(x=>x.Action=="POLICY_RESTORED" && x.Actor==Admin),"Incorrect restore");
+        var dbCopy = new ServerStore(store.CreateBackup(Admin));
+        Check(dbCopy.PolicyHistory(a.ClientId).Count==50,"Versions missing from backup");
+        Console.WriteLine("Access history: SID, credentials, retention, preview, restore, audit and backup passed.");
+    }
+
+    private static void MigrateV2(string root)
+    {
+        var store = new ServerStore(root);
+        var a = Register(store,"pc","alpha");
+        var start = Session(store.GetPolicyForAdmin(a.ClientId).ProfileSid,Guid.NewGuid().ToString("D"),1,"start",2);
+        start.ClientId=a.ClientId;
+        start.ReceivedUtc=DateTime.UtcNow.AddDays(-400).ToString("o");
+        var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+        var type = typeof(ServerStore).Assembly.GetType("DistControl.Server.LocalDatabase", true);
+        using (var db = (IDisposable)Activator.CreateInstance(type, Path.Combine(root,"DistControl.db")))
+        {
+            var exec = type.GetMethod("Execute");
+            foreach (string statement in new[]{"BEGIN IMMEDIATE","DROP TABLE events","DROP TABLE event_receipts","DROP TABLE heads","DROP TABLE policy_versions",
+                "INSERT INTO collections VALUES('SessionEvents',1)","PRAGMA user_version=2"})
+                exec.Invoke(db,new object[]{statement,new string[0]});
+            exec.Invoke(db,new object[]{"INSERT INTO records VALUES('SessionEvents',0,?)",new[]{json.Serialize(start)}});
+            exec.Invoke(db,new object[]{"COMMIT",new string[0]});
+        }
+        store = new ServerStore(root);
+        Check(store.SessionPage(0,10).Single().EventId==start.EventId &&
+            !store.AppendSessionEvent(a.ClientId,a.ClientToken,start),"v2 migration lost replay key");
+        store.CreateBackup(Admin);
+        Check(store.ListOpenSessions().Single().SessionId==start.SessionId,"Rotation dropped open session");
+        store.AppendSessionEvent(a.ClientId,a.ClientToken,Session(start.ProfileSid,start.SessionId,2,"stop",3));
+        using (var db = (IDisposable)Activator.CreateInstance(type, Path.Combine(root,"DistControl.db")))
+            type.GetMethod("Execute").Invoke(db,new object[]{"UPDATE events SET received=? WHERE op='stop'",new[]{start.ReceivedUtc}});
+        var archive = new ServerStore(store.CreateBackup(Admin));
+        Check(archive.SessionPage(0,10).Count==2,"Archive lost payloads");
+        store = new ServerStore(root);
+        Check(store.SessionPage(0,10).Count==0 && !store.ListOpenSessions().Any() && !store.AppendSessionEvent(a.ClientId,a.ClientToken,start),
+            "Rotation resurrected closed session");
+        Console.WriteLine("Schema v2 migration and replay after rotation passed.");
+    }
+
     public static void Main()
     {
         var root = Path.Combine(Path.GetTempPath(), "dc-test-" + Guid.NewGuid().ToString("N"));
         try
         {
+            PolicyVersions(Path.Combine(root,"versions"));
+            MigrateV2(Path.Combine(root,"legacy"));
             CheckEnrollmentIdentity(Path.Combine(root, "identity"));
             SessionJournal(Path.Combine(root, "sessions"));
             AgentTimerDelivery(Path.Combine(root, "timer-delivery"));

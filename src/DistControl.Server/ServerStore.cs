@@ -27,10 +27,15 @@ namespace DistControl.Server
             packagesDirectory = Path.Combine(dataDirectory, "packages");
             Directory.CreateDirectory(packagesDirectory);
             dataPath = Path.Combine(dataDirectory, "server-data.json");
+            bool fresh = !File.Exists(dataPath) && !File.Exists(Path.Combine(dataDirectory,"DistControl.db"));
             repository = new StateRepository(dataDirectory);
             data = repository.Open(dataPath);
+            if (fresh && !File.Exists(SchedulePath)) AtomicWrite(SchedulePath,Encoding.UTF8.GetBytes("24"));
             WriteBootstrapInformation();
         }
+
+        internal void StartWriter() { lock (sync) repository.StartWriter(); }
+        internal void CloseWriter() { lock (sync) repository.CloseWriter(); }
 
         public EnrollResponse Enroll(EnrollRequest request, string remoteAddress)
         {
@@ -260,7 +265,8 @@ namespace DistControl.Server
                 client.HubStatus = request.HubStatus ?? "";
                 client.LastIpAddress = remoteAddress ?? "";
                 client.LastSeenUtc = UtcNow();
-                SaveLocked();
+                try { repository.Save(data, null, data.Clients.IndexOf(client)); }
+                catch { data = repository.Restore(); throw; }
             }
         }
 
@@ -398,6 +404,7 @@ namespace DistControl.Server
                     Directory.Move(temporary, ready);
                     AddAudit(actor, "BACKUP_CREATED", "GLOBAL", name);
                     SaveLocked();
+                    repository.Rotate();
                 }
                 return ready;
             }
@@ -464,6 +471,89 @@ namespace DistControl.Server
             }
         }
 
+        private static void RejectSecrets(object node)
+        {
+            var map = node as Dictionary<string,object>;
+            if (map != null)
+            {
+                foreach (var pair in map)
+                {
+                    if (System.Text.RegularExpressions.Regex.IsMatch(pair.Key,
+                        "password|credential|secret|psk|preshared|privatekey", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                        throw new InvalidDataException("В копии обнаружены учётные данные.");
+                    RejectSecrets(pair.Value);
+                }
+            }
+            else if (node is IList) foreach (object child in (IList)node) RejectSecrets(child);
+        }
+
+        public void BackupPolicy(string clientId,string token,PolicyResponse snapshot)
+        {
+            lock (sync)
+            {
+                var client = RequireClientLocked(clientId,token);
+                if (snapshot == null || String.IsNullOrEmpty(client.ProfileSid) || snapshot.ProfileSid != client.ProfileSid ||
+                    snapshot.Revision != PolicyRevision(snapshot.PolicyJson))
+                    throw new InvalidDataException("Неверный SID или ревизия копии.");
+                ValidatePolicyJson(snapshot.PolicyJson);
+                var source = json.Deserialize<Dictionary<string,object>>(snapshot.PolicyJson);
+                var access = new Dictionary<string,object>();
+                foreach (string key in new[] {"userAssignments","vpnProfiles","strictNickname"})
+                    if (source.ContainsKey(key)) access[key] = source[key];
+                RejectSecrets(access);
+                if (!(access["userAssignments"] is IList) || !(access["vpnProfiles"] is IList))
+                    throw new InvalidDataException("Некорректные массивы политики.");
+                foreach (object item in (IList)access["userAssignments"])
+                {
+                    var row = item as Dictionary<string,object>;
+                    if (row == null || !row.ContainsKey("allowedDevices") || !(row["allowedDevices"] is IList) ||
+                        (row.ContainsKey("users") && !(row["users"] is IList)) ||
+                        (row.ContainsKey("groups") && !(row["groups"] is IList)) ||
+                        PolicyArray(row,"users").Count + PolicyArray(row,"groups").Count == 0)
+                        throw new InvalidDataException("Некорректное назначение.");
+                    foreach (object principal in PolicyArray(row,"users"))
+                    {
+                        string name = principal as string;
+                        if (String.IsNullOrEmpty(name) || (name != client.ProfileSid &&
+                            !String.Equals(name,client.UserName,StringComparison.OrdinalIgnoreCase) &&
+                            !String.Equals(name,client.UserName.Split('\\').Last(),StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidDataException("Назначение другого профиля.");
+                    }
+                }
+                repository.SaveVersion(client,json.Serialize(access));
+            }
+        }
+
+        public List<PolicyVersion> PolicyHistory(string clientId)
+        {
+            lock (sync)
+            {
+                var client = FindClientLocked(clientId);
+                if (client == null) throw new KeyNotFoundException("Нет регистрации.");
+                return repository.Versions(client);
+            }
+        }
+
+        public PolicyResponse PreviewVersion(string clientId,string revision)
+        {
+            lock (sync)
+            {
+                var client = FindClientLocked(clientId);
+                if (client == null) throw new KeyNotFoundException("Нет регистрации.");
+                string payload = repository.Version(client,revision);
+                if (payload == null || Hash(payload)!=revision) throw new KeyNotFoundException("Копия недоступна.");
+                var access = json.Deserialize<Dictionary<string,object>>(payload);
+                var current = json.Deserialize<Dictionary<string,object>>(client.PolicyJson);
+                foreach (string key in new[] {"userAssignments","vpnProfiles","strictNickname"})
+                {
+                    current.Remove(key);
+                    if (access.ContainsKey(key)) current[key] = access[key];
+                }
+                return new PolicyResponse { ProfileSid=client.ProfileSid, Revision=client.PolicyRevision,
+                    PolicyJson=json.Serialize(current) };
+            }
+        }
+
         public PolicyResponse UpdatePolicy(string clientId, PolicyUpdateRequest request)
         {
             lock (sync)
@@ -474,6 +564,16 @@ namespace DistControl.Server
                     !String.Equals(request.ExpectedRevision, client.PolicyRevision, StringComparison.Ordinal))
                     throw new InvalidOperationException("Политика уже изменена другим администратором. Обновите данные.");
 
+                if (!String.IsNullOrEmpty(request.RestoreVersion))
+                {
+                    if (String.IsNullOrEmpty(request.ExpectedRevision))
+                        throw new InvalidDataException("Для восстановления нужна текущая ревизия.");
+                    var preview = PreviewVersion(clientId,request.RestoreVersion);
+                    var restored = json.Deserialize<Dictionary<string,object>>(preview.PolicyJson);
+                    // Even a restore of the same server version must reach a locally edited file.
+                    restored["profileRestoreId"] = Guid.NewGuid().ToString("N");
+                    request.PolicyJson = json.Serialize(restored);
+                }
                 ValidatePolicyJson(request.PolicyJson);
                 int oldAccessCount = PolicyAccessCount(client.PolicyJson);
                 int newAccessCount = PolicyAccessCount(request.PolicyJson);
@@ -491,6 +591,8 @@ namespace DistControl.Server
                         client.MachineName + " " + client.ProfileSid + " " + (previousLimit.HasValue ? previousLimit.ToString() : "inherit") +
                         " -> " + (ProfileMinutes(client).HasValue ? ProfileMinutes(client).ToString() : "inherit"));
                 client.PolicyRevision = PolicyRevision(request.PolicyJson);
+                if (!String.IsNullOrEmpty(request.RestoreVersion))
+                    AddAudit(request.Actor,"POLICY_RESTORED",client.Id,client.ProfileSid+" "+request.RestoreVersion);
                 AddAudit(request.Actor, "POLICY_UPDATED", client.Id,
                     "revision=" + client.PolicyRevision + "; accessBefore=" + oldAccessCount +
                     "; accessAfter=" + newAccessCount + "; massConfirmed=" + request.ConfirmMassExpansion);
@@ -524,19 +626,7 @@ namespace DistControl.Server
                 entry.ClientId = client.Id;
                 entry.EventUtc = eventTime.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
                 entry.ReceivedUtc = UtcNow();
-                var duplicate = data.SessionEvents.FirstOrDefault(e => e.EventId == entry.EventId);
-                if (duplicate != null)
-                {
-                    entry.ReceivedUtc = duplicate.ReceivedUtc;
-                    if (json.Serialize(entry) != json.Serialize(duplicate))
-                        throw new InvalidOperationException("Идентификатор события уже использован.");
-                    return false;
-                }
-
-                var session = data.SessionEvents.Where(e => e.SessionId == entry.SessionId).ToList();
-                if (session.Any(e => e.ClientId != entry.ClientId || e.ProfileSid != entry.ProfileSid ||
-                    e.HubId != entry.HubId || e.UsbPort != entry.UsbPort || e.Sequence == entry.Sequence))
-                    throw new InvalidOperationException("Событие конфликтует с ранее сохранённым сеансом.");
+                if (repository.IsReplay(entry)) return false;
                 if (!String.IsNullOrEmpty(entry.CommandId))
                 {
                     var command = data.Commands.FirstOrDefault(c => c.Id == entry.CommandId && c.ClientId == client.Id &&
@@ -550,8 +640,8 @@ namespace DistControl.Server
                     AddAudit("CLIENT", "TIMER_APPLIED", client.Id, command.Id);
                 }
                 else if (entry.PeriodMs != 0) throw new InvalidDataException("Отсутствует команда таймера.");
-                data.SessionEvents.Add(json.Deserialize<SessionEvent>(json.Serialize(entry)));
-                SaveLocked();
+                try { repository.Save(String.IsNullOrEmpty(entry.CommandId) ? null : data, entry); }
+                catch { data = repository.Restore(); throw; }
                 return true;
             }
         }
@@ -561,8 +651,7 @@ namespace DistControl.Server
             if (offset < 0 || count < 1 || count > 500) throw new InvalidDataException("Неверная страница событий.");
             lock (sync)
             {
-                int available = Math.Max(0, data.SessionEvents.Count - offset);
-                return data.SessionEvents.GetRange(Math.Min(offset, data.SessionEvents.Count), Math.Min(count, available));
+                return repository.Page(offset, count);
             }
         }
 
@@ -577,13 +666,10 @@ namespace DistControl.Server
             {
                 // A newer start supersedes an older session on the same port
                 // for this registration. Closing it must not revive the older one.
-                var latestStarts = data.SessionEvents.Where(e => e.Operation == "start")
-                    .GroupBy(e => new { e.ClientId, e.HubId, e.UsbPort })
-                    .Select(g => g.OrderBy(e => e.EventUtc, StringComparer.Ordinal).Last());
-                var stops = new HashSet<string>(data.SessionEvents.Where(e => e.Operation == "stop").Select(e => e.SessionId));
-                var extensions = data.SessionEvents.Where(e => e.Operation == "extend")
-                    .GroupBy(e => e.SessionId).ToDictionary(g => g.Key, g => g.OrderBy(e => e.Sequence).Last());
-                return latestStarts.Where(e => !stops.Contains(e.SessionId)).Select(start =>
+                var events = repository.Current();
+                var latestStarts = events.Where(e => e.Operation == "start");
+                var extensions = events.Where(e => e.Operation == "extend").ToDictionary(e => e.SessionId);
+                return latestStarts.Select(start =>
                 {
                     var view = json.Deserialize<OpenSession>(json.Serialize(start));
                     SessionEvent extend;
@@ -595,6 +681,12 @@ namespace DistControl.Server
                     view.TimerDeadlineUtc = deadline.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
                     view.TimerRemainingSeconds = (int)Math.Max(0, Math.Min(Math.Ceiling(duration / 1000.0),
                         Math.Ceiling((deadline - now).TotalSeconds)));
+                    var owner = FindClientLocked(start.ClientId);
+                    DateTimeOffset last;
+                    bool offline = owner == null || !DateTimeOffset.TryParse(owner.LastSeenUtc, out last)
+                        || now - last > TimeSpan.FromSeconds(90);
+                    view.Status = now - deadline >= TimeSpan.FromMinutes(5) ? "unconfirmed" :
+                        now >= deadline ? "expired" : offline ? "offline" : "active";
                     return view;
                 }).ToList();
             }
