@@ -59,8 +59,17 @@ internal static class AgentTransport
 
     public static int Main()
     {
+        var previousProtocols = ServicePointManager.SecurityProtocol;
+        var previousProxy = WebRequest.DefaultWebProxy;
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        WebRequest.DefaultWebProxy = null;
         try { Run(); return 0; }
         catch (Exception error) { Console.WriteLine(error.GetBaseException().ToString()); return 1; }
+        finally
+        {
+            WebRequest.DefaultWebProxy = previousProxy;
+            ServicePointManager.SecurityProtocol = previousProtocols;
+        }
     }
 
     private static void Run()

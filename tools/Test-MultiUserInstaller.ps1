@@ -60,12 +60,23 @@ try {
     function Copy-RequiredFile { param($Source, $Destination) throw "Unexpected shared backend overwrite: $Destination" }
     & {
         function Get-CimInstance { param($ClassName,$Filter,$ErrorAction)
-            [pscustomobject]@{StartName='LAB\old-user'}
+            [pscustomobject]@{StartName='LAB\old-user'; PathName='"C:\Legacy\dkcl64.exe" -n'}
         }
-        $blocked = $false
-        try { Install-SharedDkClientRuntime }
-        catch { if ($_.Exception.Message -notlike 'DC-PROFILE:*') { throw }; $blocked = $true }
-        Assert ($blocked -and $script:Actions.Count -eq 0) 'D07: legacy service must remain untouched.'
+        $SourceRoot = $testRoot
+        $ManagedHubRoutesPath = Join-Path $SharedRuntimeStateDirectory 'routes.json'
+        function Get-RegisteredClientContexts {}
+        function Stop-ExistingService($Name) { $script:Actions.Add("stop:$Name") }
+        function Stop-InstalledDkClientProcess {}
+        function Set-ProtectedAcl {}
+        function Copy-RequiredFile($Source,$Destination) { $script:Actions.Add("copy:$Destination") }
+        function Set-DistKontrolHubRoutes {}
+        function Register-DkClientSystemService([switch]$PreserveExisting) {
+            Assert $PreserveExisting 'D07: legacy service logon must be preserved.'
+            $script:Actions.Add('config:preserve')
+        }
+        Install-SharedDkClientRuntime
+        Assert (($script:Actions -join '|') -eq "stop:dkclient|copy:$(Join-Path $SharedRuntimeDirectory 'dkcl64.exe')|config:preserve") 'D07: unexpected legacy migration actions.'
+        $script:Actions.Clear()
     }
     Install-SharedDkClientRuntime
     Assert ($script:Actions.Count -eq 1 -and $script:Actions[0] -eq 'start:dkclient') 'Second user did not reuse the shared service.'
