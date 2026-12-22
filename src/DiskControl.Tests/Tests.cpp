@@ -2829,6 +2829,29 @@ void testUsageReportHtmlEscapesData() {
         "The report must not load anything from the network.");
 }
 
+void testAutomaticVpnMatch() {
+    VpnProfile direct;
+    direct.id = L"direct-2";
+    direct.mode = VpnProfileMode::Direct;
+    VpnProfile assigned;
+    assigned.id = L"office";
+    assigned.mode = VpnProfileMode::WindowsVpn;
+    const std::vector<VpnProfile> profiles{ direct, assigned };
+    std::vector<WindowsVpnProfileInfo> installed(1);
+    installed[0].name = L"VPN - Эталон УК ООО";
+    const auto match = [&](const std::wstring& id) {
+        return findAutomaticVpnMatch(L"ЭТАЛОН УК ООО", id, profiles, installed);
+    };
+    require(match(L"") == &installed[0], "Unassigned tokens must still match.");
+    require(match(L"DIRECT-2") == &installed[0], "Direct mode must allow automatic VPN matching.");
+    require(!match(L"office"), "Existing Windows VPN must be preserved.");
+    require(!match(L"missing"), "Unknown profile must not be overwritten.");
+    require(!findAutomaticVpnMatch(L"ЭТАЛОН", direct.id, profiles, installed), "Partial names must not match.");
+    installed.push_back(installed.front());
+    installed.back().phonebookScope = VpnPhonebookScope::AllUsers;
+    require(!match(direct.id), "Ambiguous names must keep direct mode.");
+}
+
 void testVpnChoiceNameMatching() {
     const std::vector<std::wstring> names = {
         L"Не назначен",
@@ -2965,6 +2988,7 @@ int wmain(int argc, wchar_t** argv) {
         testVpnWatchdogRejectsUnmappedToken();
         testNetworkStateReportParsing();
         testLocalRouteInspection();
+        testAutomaticVpnMatch();
         testVpnChoiceNameMatching();
         testUsageEventLogQueueAndFlush();
         testUsageSessionsFromAuditLog();

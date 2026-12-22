@@ -857,6 +857,55 @@ std::wstring collapseVpnChoiceText(const std::wstring& text) {
 }
 }
 
+namespace {
+std::wstring normalizedVpnMatchName(std::wstring value) {
+    value = trim(value);
+    if (!value.empty()) CharLowerBuffW(value.data(), static_cast<DWORD>(value.size()));
+    if (value.rfind(L"vpn", 0) == 0) {
+        value.erase(0, 3);
+    }
+    else if (value.rfind(L"впн", 0) == 0) {
+        value.erase(0, 3);
+    }
+    std::wstring normalized;
+    bool pendingSpace = false;
+    for (wchar_t ch : value) {
+        if (IsCharAlphaNumericW(ch)) {
+            if (pendingSpace && !normalized.empty()) {
+                normalized.push_back(L' ');
+            }
+            normalized.push_back(ch);
+            pendingSpace = false;
+        }
+        else {
+            pendingSpace = true;
+        }
+    }
+    return normalized;
+}
+}
+
+const WindowsVpnProfileInfo* findAutomaticVpnMatch(
+    const std::wstring& tokenName, const std::wstring& currentId,
+    const std::vector<VpnProfile>& profiles, const std::vector<WindowsVpnProfileInfo>& installed) {
+    if (!currentId.empty()) {
+        const auto current = std::find_if(profiles.begin(), profiles.end(), [&](const VpnProfile& p) {
+            return CompareStringOrdinal(p.id.c_str(), -1, currentId.c_str(), -1, TRUE) == CSTR_EQUAL;
+        });
+        if (current == profiles.end() || current->mode != VpnProfileMode::Direct) return nullptr;
+    }
+    const auto key = normalizedVpnMatchName(tokenName);
+    if (key.empty()) return nullptr;
+
+    const WindowsVpnProfileInfo* match = nullptr;
+    for (const auto& candidate : installed) {
+        if (normalizedVpnMatchName(candidate.name) != key) continue;
+        if (match) return nullptr;
+        match = &candidate;
+    }
+    return match;
+}
+
 std::wstring normalizeVpnChoiceText(const std::wstring& text) {
     std::wstring collapsed = collapseVpnChoiceText(text);
     for (const wchar_t* suffix : { L" [все пользователи]", L" [пользователь]" }) {

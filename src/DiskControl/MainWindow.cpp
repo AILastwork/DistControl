@@ -486,31 +486,6 @@ void populateBulkVpnList(HWND dialog, VpnBulkDialogData& data) {
     SetDlgItemTextW(dialog, IDC_VPN_BULK_COUNT, count.c_str());
 }
 
-std::wstring normalizedVpnMatchName(std::wstring value) {
-    value = lowerCopy(trim(value));
-    if (value.rfind(L"vpn", 0) == 0) {
-        value.erase(0, 3);
-    }
-    else if (value.rfind(L"впн", 0) == 0) {
-        value.erase(0, 3);
-    }
-    std::wstring normalized;
-    bool pendingSpace = false;
-    for (wchar_t ch : value) {
-        if (iswalnum(ch)) {
-            if (pendingSpace && !normalized.empty()) {
-                normalized.push_back(L' ');
-            }
-            normalized.push_back(ch);
-            pendingSpace = false;
-        }
-        else {
-            pendingSpace = true;
-        }
-    }
-    return normalized;
-}
-
 VpnProfile ensureBulkVpnProfile(
     VpnBulkDialogData& data,
     const WindowsVpnProfileInfo& windowsProfile) {
@@ -936,29 +911,10 @@ INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPA
         if (LOWORD(wParam) == IDC_VPN_BULK_AUTO_MATCH) {
             size_t matchedCount = 0;
             for (DeviceViewModel& device : data->devices) {
-                if (!device.vpnProfileId.empty()) {
-                    continue;
-                }
-                const std::wstring tokenName = normalizedVpnMatchName(
-                    device.nickname.empty() ? device.product : device.nickname);
-                if (tokenName.empty()) {
-                    continue;
-                }
-                const WindowsVpnProfileInfo* uniqueMatch = nullptr;
-                bool ambiguous = false;
-                for (const WindowsVpnProfileInfo& windowsProfile : data->windowsProfiles) {
-                    if (normalizedVpnMatchName(windowsProfile.name) != tokenName) {
-                        continue;
-                    }
-                    if (uniqueMatch) {
-                        ambiguous = true;
-                        break;
-                    }
-                    uniqueMatch = &windowsProfile;
-                }
-                if (!uniqueMatch || ambiguous) {
-                    continue;
-                }
+                const auto* uniqueMatch = findAutomaticVpnMatch(
+                    device.nickname.empty() ? device.product : device.nickname,
+                    device.vpnProfileId, data->profiles, data->windowsProfiles);
+                if (!uniqueMatch) continue;
                 const VpnProfile profile = ensureBulkVpnProfile(*data, *uniqueMatch);
                 device.vpnProfileId = profile.id;
                 device.vpnProfileDisplay = profile.name;
@@ -967,7 +923,7 @@ INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPA
             populateBulkVpnList(dialog, *data);
             data->changed = data->changed || matchedCount != 0;
             const std::wstring messageText = matchedCount == 0
-                ? L"Для неназначенных токенов однозначных совпадений не найдено."
+                ? L"Для токенов «Не назначен» и «БЕЗ VPN» однозначных совпадений не найдено."
                 : L"Автоматически сопоставлено: " + std::to_wstring(matchedCount) +
                     L". Проверьте таблицу и нажмите «Сохранить».";
             MessageBoxW(dialog, messageText.c_str(), L"DistControl Admin",

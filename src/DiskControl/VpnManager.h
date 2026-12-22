@@ -24,6 +24,11 @@ struct WindowsVpnProfileInfo {
     bool connected = false;
 };
 
+// Only unassigned and direct tokens are eligible. The result belongs to installed.
+const WindowsVpnProfileInfo* findAutomaticVpnMatch(
+    const std::wstring& tokenName, const std::wstring& currentId,
+    const std::vector<VpnProfile>& profiles, const std::vector<WindowsVpnProfileInfo>& installed);
+
 enum class VpnNameMatchKind {
     None,
     Exact,
