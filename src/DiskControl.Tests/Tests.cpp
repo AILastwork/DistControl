@@ -2829,6 +2829,44 @@ void testUsageReportHtmlEscapesData() {
         "The report must not load anything from the network.");
 }
 
+void testReserveVpn() {
+    StubbedNetworkOperationsGuard guard;
+    VpnProfile primary;
+    primary.name = L"Office";
+    primary.id = L"office";
+    require(VpnManager::canUseReserve(primary, 809), "Timeout should allow reserve.");
+    require(!VpnManager::canUseReserve(primary, 691), "Bad credentials must not trigger reserve.");
+    require(!VpnManager::canUseReserve(primary, 812), "Policy failure must not trigger reserve.");
+    primary.mode = VpnProfileMode::Direct;
+    require(!VpnManager::canUseReserve(primary, 809), "Direct must stay direct.");
+    primary.mode = VpnProfileMode::WindowsVpn;
+    primary.enabled = false;
+    require(!VpnManager::canUseReserve(primary, 809), "Disabled profile cannot trigger reserve.");
+    primary.enabled = true;
+    auto result = VpnManager::connectWithReserve(primary, {}, false);
+    require(result.profileName == primary.name, "Working primary must win.");
+    VpnProfile disabled;
+    disabled.name = L"VPN - Резерв";
+    disabled.enabled = false;
+    bool rejected = false;
+    try { VpnManager::connectWithReserve(primary, {disabled}, true); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Disabled reserve must not be used.");
+    result = VpnManager::connectWithReserve(primary, {}, true);
+    auto actual = VpnManager::sessionProfile(primary);
+    require(result.profileName == disabled.name && actual.name == result.profileName &&
+        actual.id == primary.id && primary.name == L"Office", "Use reserve without changing policy.");
+    require(!VpnManager::canUseReserve(actual, 809), "Never recurse on reserve.");
+    VpnManager::setNetworkOperationsStubbedForTests(true);
+    VpnManager::failNextDialForTests(809);
+    require(VpnManager::connectWithReserve(primary, {}, false).profileName == disabled.name,
+        "Initial network timeout must switch to reserve.");
+    require(VpnManager::createUserVpn(L"", L"Test", L"example.com", true) == ERROR_INVALID_PARAMETER,
+        "Missing phonebook must not select the administrator.");
+    require(VpnManager::createUserVpn(L"C:\\test\\rasphone.pbk", L"Test", L"https://invalid", false)
+        == ERROR_INVALID_PARAMETER, "Reject URLs before writing.");
+}
+
 void testAutomaticVpnMatch() {
     VpnProfile direct;
     direct.id = L"direct-2";
@@ -2988,6 +3026,7 @@ int wmain(int argc, wchar_t** argv) {
         testVpnWatchdogRejectsUnmappedToken();
         testNetworkStateReportParsing();
         testLocalRouteInspection();
+        testReserveVpn();
         testAutomaticVpnMatch();
         testVpnChoiceNameMatching();
         testUsageEventLogQueueAndFlush();

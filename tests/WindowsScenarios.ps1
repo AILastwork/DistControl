@@ -3,10 +3,11 @@ param([string]$HourBuild, [switch]$SessionLoad)
 $ErrorActionPreference = 'Stop'
 $bin = (Resolve-Path "$PSScriptRoot\..\build\central").Path
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-foreach ($source in @("$PSScriptRoot\OwnerPolicyTests.cs", "$PSScriptRoot\ConsoleGrid.cs", "$PSScriptRoot\AgentTransport.cs", "$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
+foreach ($source in @("$PSScriptRoot\ServerAddressTests.cs", "$PSScriptRoot\OwnerPolicyTests.cs", "$PSScriptRoot\ConsoleGrid.cs", "$PSScriptRoot\AgentTransport.cs", "$PSScriptRoot\StoreLoad.cs", "$PSScriptRoot\ServerScenarios.cs", "$PSScriptRoot\..\tools\Test-ServerStore.cs")) {
     $exe = Join-Path $bin ([IO.Path]::GetFileNameWithoutExtension($source) + '.exe')
     $inputs = @($source)
     if ($source.EndsWith("OwnerPolicyTests.cs")) { $inputs += "$PSScriptRoot\..\src\DistControl.Agent\OwnerPolicy.cs" }
+    if ($source.EndsWith("ServerAddressTests.cs")) { $inputs += "$PSScriptRoot\..\src\Shared\ServerAddresses.cs" }
     $options = @()
     if ($source.EndsWith('StoreLoad.cs')) {
         $inputs += "$PSScriptRoot\LoadLoopback.cs"

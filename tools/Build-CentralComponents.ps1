@@ -25,7 +25,8 @@ function Build-CSharp([string]$Name, [string[]]$Sources, [string[]]$References, 
 }
 
 Build-CSharp "DistControl.Agent.exe" `
-    @((Join-Path $root "src\DistControl.Agent\Program.cs"),
+    @((Join-Path $root "src\Shared\ServerAddresses.cs"),
+      (Join-Path $root "src\DistControl.Agent\Program.cs"),
       (Join-Path $root "src\DistControl.Agent\OwnerPolicy.cs")) `
     @("System.ServiceProcess.dll", "System.Web.Extensions.dll", "System.Security.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll")
 
@@ -34,7 +35,8 @@ Build-CSharp "DistControl.Updater.exe" `
     @("System.ServiceProcess.dll", "System.Web.Extensions.dll")
 
 Build-CSharp "DistControl.CentralAdmin.exe" `
-    @((Join-Path $root "src\DistControl.CentralAdmin\Program.cs"),
+    @((Join-Path $root "src\Shared\ServerAddresses.cs"),
+      (Join-Path $root "src\DistControl.CentralAdmin\Program.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\SessionHistory.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\Assignments.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\EditorLocator.cs"),

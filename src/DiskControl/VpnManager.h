@@ -56,6 +56,12 @@ struct ActiveVpnConnectionInfo {
 
 class VpnManager {
 public:
+    static unsigned long createUserVpn(const std::wstring& book, const std::wstring& name,
+        const std::wstring& host, bool ikev2);
+    static bool canUseReserve(const VpnProfile& primary, unsigned long error);
+    static VpnProfile sessionProfile(const VpnProfile& primary);
+    static VpnVerificationResult connectWithReserve(const VpnProfile& primary,
+        const std::vector<VpnProfile>& policy, bool dropped, const VpnProgressCallback& progress = {});
     static bool profileExists(const VpnProfile& profile);
     static bool hasStoredCredentials(const VpnProfile& profile);
     static void saveCredentials(
@@ -88,6 +94,7 @@ public:
     static std::wstring allUsersPhonebook();
 
 #ifdef DISKCONTROL_TESTING
+    static void failNextDialForTests(unsigned long error);
     static void setNetworkOperationsStubbedForTests(bool enabled);
 #endif
 

@@ -125,6 +125,10 @@ std::wstring userFriendlyErrorMessage(const char* error) {
         return L"На порту изменилось устройство. Обновите список перед следующей операцией.";
     if (containsAscii(error, "DEVICE INFO response is incomplete"))
         return L"Служба не передала полные сведения об устройстве и владельце. Результат операции не подтверждён; обновите список.";
+    if (containsAscii(error, "Reserve VPN profile is not installed"))
+        return L"Основной VPN недоступен. В Windows нет подключения «VPN - Резерв».";
+    if (containsAscii(error, "Reserve VPN connection is not active"))
+        return L"Связь через «VPN - Резерв» потеряна.";
     if (containsAscii(error, "VPN profile is disabled")) {
         return L"VPN-профиль для этого токена отключён администратором. Токен не подключён.";
     }
@@ -358,6 +362,7 @@ struct VpnBulkDialogData {
     std::wstring savedRevision;
     std::vector<DeviceViewModel> devices;
     std::vector<VpnProfile> profiles;
+    std::wstring book, computer;
     std::vector<WindowsVpnProfileInfo> windowsProfiles;
     HWND editorCombo = nullptr;
     size_t editedDeviceIndex = static_cast<size_t>(-1);
@@ -783,11 +788,55 @@ bool commitBulkVpnEditor(HWND dialog, VpnBulkDialogData& data) {
     return true;
 }
 
+INT_PTR CALLBACK createVpnDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+    auto* data = reinterpret_cast<VpnBulkDialogData*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (message == WM_INITDIALOG) {
+        data = reinterpret_cast<VpnBulkDialogData*>(lParam);
+        SetWindowLongPtrW(dialog, DWLP_USER, lParam);
+        SetDlgItemTextW(dialog, IDC_VPN_OWNER, (data->userName + L" — " + data->computer).c_str());
+        HWND protocol = GetDlgItem(dialog, IDC_VPN_PROTOCOL);
+        ComboBox_AddString(protocol, L"IKEv2");
+        ComboBox_AddString(protocol, L"SSTP");
+        ComboBox_SetCurSel(protocol, 0);
+        return TRUE;
+    }
+    if (!data || message != WM_COMMAND) return FALSE;
+    if (LOWORD(wParam) == IDCANCEL) { EndDialog(dialog, IDCANCEL); return TRUE; }
+    if (LOWORD(wParam) != IDOK) return FALSE;
+    const auto name = trim(dialogItemText(dialog, IDC_VPN_NAME));
+    const auto host = trim(dialogItemText(dialog, IDC_VPN_HOST));
+    if (name.empty() || host.empty() || std::any_of(data->windowsProfiles.begin(), data->windowsProfiles.end(),
+            [&](const auto& p) { return lowerCopy(p.name) == lowerCopy(name); })) {
+        MessageBoxW(dialog, L"Укажите новое уникальное имя VPN и адрес сервера.", L"VPN", MB_ICONWARNING);
+        return TRUE;
+    }
+    const DWORD error = VpnManager::createUserVpn(data->book, name, host,
+        ComboBox_GetCurSel(GetDlgItem(dialog, IDC_VPN_PROTOCOL)) == 0);
+    if (error) {
+        const auto msg = L"Не удалось создать или проверить VPN. Код Windows " + std::to_wstring(error) +
+            L". Проверьте адрес, права и наличие записи в профиле.";
+        MessageBoxW(dialog, msg.c_str(), L"VPN", MB_ICONERROR);
+        return TRUE;
+    }
+    WindowsVpnProfileInfo added;
+    added.name = name;
+    added.serverAddress = host;
+    added.tunnelType = ComboBox_GetCurSel(GetDlgItem(dialog, IDC_VPN_PROTOCOL)) == 0 ? L"IKEv2" : L"SSTP";
+    data->windowsProfiles.push_back(added);
+    EndDialog(dialog, IDOK);
+    return TRUE;
+}
+
 INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
     auto* data = reinterpret_cast<VpnBulkDialogData*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (message == WM_INITDIALOG) {
         data = reinterpret_cast<VpnBulkDialogData*>(lParam);
         SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(data));
+        EnableWindow(GetDlgItem(dialog, IDC_VPN_CREATE), !data->book.empty());
+        if (data->devices.empty()) {
+            for (int id : {IDC_VPN_BULK_SAVE, IDC_VPN_BULK_AUTO_MATCH, IDC_VPN_BULK_ALL_DIRECT})
+                EnableWindow(GetDlgItem(dialog, id), FALSE);
+        }
         SetDlgItemTextW(dialog, IDC_VPN_BULK_USER, data->userName.c_str());
 
         HWND list = GetDlgItem(dialog, IDC_VPN_BULK_LIST);
@@ -908,6 +957,15 @@ INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPA
             SetDlgItemTextW(dialog, IDC_VPN_BULK_HINT, done.c_str());
             return TRUE;
         }
+        if (LOWORD(wParam) == IDC_VPN_CREATE && !data->book.empty()) {
+            if (IsWindowVisible(data->editorCombo) && !commitBulkVpnEditor(dialog, *data)) return TRUE;
+            if (DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_VPN_CREATE), dialog,
+                    createVpnDialogProc, reinterpret_cast<LPARAM>(data)) == IDOK) {
+                SetDlgItemTextW(dialog, IDC_VPN_BULK_HINT,
+                    L"VPN сохранён в Windows. Выберите его для токена и нажмите «Сохранить».");
+            }
+            return TRUE;
+        }
         if (LOWORD(wParam) == IDC_VPN_BULK_AUTO_MATCH) {
             size_t matchedCount = 0;
             for (DeviceViewModel& device : data->devices) {
@@ -938,6 +996,7 @@ INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPA
             return TRUE;
         }
         if (LOWORD(wParam) == IDC_VPN_BULK_SAVE) {
+            if (data->devices.empty()) return TRUE;
             if (!commitBulkVpnEditor(dialog, *data)) {
                 return TRUE;
             }
@@ -2013,6 +2072,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     case WM_VPN_WATCHDOG_COMPLETE:
         finishVpnHealthCheck();
+        if (wParam && !closing_) {
+            updateStatus(L"Основной VPN недоступен. Подключено через VPN - Резерв.");
+            refreshDevices(true);
+        }
         return 0;
     case WM_NETWORK_STATE_COMPLETE:
         finishNetworkStatePublish();
@@ -3084,10 +3147,6 @@ void MainWindow::manageVpnMappings() {
         updateStatus(L"Сначала выберите пользователя и дождитесь загрузки его доступов.");
         return;
     }
-    if (allowedDevices_.empty()) {
-        updateStatus(L"У выбранного пользователя нет разрешённых токенов для сопоставления.");
-        return;
-    }
 
     try {
         VpnBulkDialogData data;
@@ -3102,6 +3161,11 @@ void MainWindow::manageVpnMappings() {
             [&userName](const UserProfileEntry& profile) {
                 return lowerCopy(profile.accountName) == lowerCopy(userName);
             });
+        if (selectedProfile != profileUsers_.end() && !selectedProfile->sid.empty() &&
+            lowerCopy(selectedProfile->policyPath) == lowerCopy(PolicyManager().configPath())) {
+            data.book = selectedProfile->phonebookPath;
+            data.computer = computerName;
+        }
         if (isLocalComputerName(computerName) &&
             lowerCopy(userName) == lowerCopy(PolicyManager::currentUserName())) {
             data.windowsProfiles = VpnManager::installedProfiles();
@@ -4762,9 +4826,10 @@ void MainWindow::checkActiveVpnHealth() {
     vpnWatchdogThread_ = std::thread([this, devicesToCheck]() {
         DeviceViewModel failedDevice;
         std::wstring errorText;
+        bool switched = false;
         for (const DeviceViewModel& device : devicesToCheck) {
             try {
-                service_.verifyVpnForDevice(device);
+                service_.verifyVpnForDevice(device, &switched);
             }
             catch (const std::exception& error) {
                 failedDevice = device;
@@ -4773,13 +4838,14 @@ void MainWindow::checkActiveVpnHealth() {
             }
         }
 
+        switched = switched && errorText.empty();
         {
             std::lock_guard<std::mutex> lock(vpnWatchdogMutex_);
             pendingVpnFailureDevice_ = std::move(failedDevice);
             pendingVpnFailureError_ = std::move(errorText);
         }
         if (!closing_) {
-            PostMessageW(hwnd_, WM_VPN_WATCHDOG_COMPLETE, 0, 0);
+            PostMessageW(hwnd_, WM_VPN_WATCHDOG_COMPLETE, switched, 0);
         }
     });
 #endif

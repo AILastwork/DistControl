@@ -38,6 +38,7 @@ std::map<std::wstring, std::set<std::wstring>> gLocalRouteBaselines;
 
 #ifdef DISKCONTROL_TESTING
 bool gNetworkOperationsStubbedForTests = false;
+DWORD gDialErrorForTests = 0;
 #endif
 
 bool equalsIgnoreCase(const std::wstring& left, const std::wstring& right) {
@@ -489,6 +490,88 @@ std::vector<ActiveVpnConnectionInfo> VpnManager::activeConnections() {
     return result;
 }
 
+namespace {
+std::mutex reserveLock;
+VpnProfile reservePrimary, reserveChannel;
+constexpr wchar_t reserveName[] = L"VPN - Резерв";
+struct ChannelUnavailable : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+void clearReserve() {
+    std::lock_guard<std::mutex> guard(reserveLock);
+    reservePrimary = {};
+    reserveChannel = {};
+}
+}
+
+bool VpnManager::canUseReserve(const VpnProfile& primary, unsigned long error) {
+    if (primary.mode != VpnProfileMode::WindowsVpn || !primary.enabled ||
+        primary.name.empty() || equalsIgnoreCase(primary.name, reserveName)) return false;
+    switch (error) {
+    case 619: case 678: case 718: case 721:
+    case 800: case 807: case 809: case 868:
+    case ERROR_TIMEOUT: case ERROR_NETWORK_UNREACHABLE: case ERROR_HOST_UNREACHABLE:
+        return true;
+    default: return false;
+    }
+}
+
+VpnProfile VpnManager::sessionProfile(const VpnProfile& primary) {
+    std::lock_guard<std::mutex> guard(reserveLock);
+    if (!primary.enabled || primary.mode != VpnProfileMode::WindowsVpn ||
+        reservePrimary.name.empty() || !equalsIgnoreCase(primary.name, reservePrimary.name) ||
+        primary.phonebookScope != reservePrimary.phonebookScope) return primary;
+    auto actual = reserveChannel;
+    actual.id = primary.id;
+    actual.ipCheckUrl = primary.ipCheckUrl;
+    return actual;
+}
+
+VpnVerificationResult VpnManager::connectWithReserve(const VpnProfile& primary,
+    const std::vector<VpnProfile>& policy, bool dropped, const VpnProgressCallback& progress) {
+    auto actual = sessionProfile(primary);
+    if (!equalsIgnoreCase(actual.name, primary.name)) {
+        for (const auto& configured : policy) {
+            if (equalsIgnoreCase(configured.name, reserveName) && !configured.enabled)
+                throw std::runtime_error("VPN profile is disabled by policy.");
+        }
+        if (isConnected(actual)) return verifyConnected(actual, progress);
+        if (dropped) throw std::runtime_error("Reserve VPN connection is not active.");
+        clearReserve();
+    }
+    if (!dropped) {
+        try { return connectAndVerify(primary, progress); }
+        catch (const ChannelUnavailable& error) {
+            reportProgress(progress, L"Основной VPN недоступен. " + widenError(error.what()));
+        }
+    }
+    if (!canUseReserve(primary, ERROR_NETWORK_UNREACHABLE))
+        throw std::runtime_error("VPN connection is not active.");
+    for (const auto& configured : policy) {
+        if (equalsIgnoreCase(configured.name, reserveName) && !configured.enabled)
+            throw std::runtime_error("VPN profile is disabled by policy.");
+    }
+    VpnProfile backup = primary;
+    backup.name = reserveName;
+    backup.serverAddress.clear();
+    backup.phonebookScope = VpnPhonebookScope::CurrentUser;
+#ifdef DISKCONTROL_TESTING
+    if (!gNetworkOperationsStubbedForTests)
+#endif
+    if (!profileExists(backup)) {
+        backup.phonebookScope = VpnPhonebookScope::AllUsers;
+        if (!profileExists(backup)) throw std::runtime_error("Reserve VPN profile is not installed.");
+    }
+    if (!activeConnections().empty())
+        throw std::runtime_error("Unexpected additional Windows VPN connection is active.");
+    reportProgress(progress, L"Основной VPN недоступен. Подключаем VPN - Резерв.");
+    auto result = connectAndVerify(backup, progress);
+    std::lock_guard<std::mutex> guard(reserveLock);
+    reservePrimary = primary;
+    reserveChannel = backup;
+    return result;
+}
+
 void VpnManager::disconnectAll(const VpnProgressCallback& progress) {
 #ifdef DISKCONTROL_TESTING
     if (gNetworkOperationsStubbedForTests) {
@@ -498,6 +581,7 @@ void VpnManager::disconnectAll(const VpnProgressCallback& progress) {
 #endif
     std::vector<RASCONNW> connections = rasActiveConnections();
     if (connections.empty()) {
+        clearReserve();
         reportProgress(progress, L"Активных VPN-подключений Windows нет.");
         return;
     }
@@ -518,6 +602,7 @@ void VpnManager::disconnectAll(const VpnProgressCallback& progress) {
     constexpr int maximumChecks = 75;
     for (int check = 0; check < maximumChecks; ++check) {
         if (rasActiveConnections().empty()) {
+            clearReserve();
             reportProgress(progress, L"Все VPN-подключения Windows отключены.");
             return;
         }
@@ -533,6 +618,7 @@ void VpnManager::disconnect(
         return;
     }
     if (!isConnected(profile)) {
+        clearReserve();
         reportProgress(progress, L"VPN-профиль «" + profile.name + L"» уже отключён.");
         return;
     }
@@ -555,6 +641,7 @@ void VpnManager::disconnect(
     constexpr int maximumChecks = 50;
     for (int check = 0; check < maximumChecks; ++check) {
         if (!isConnected(profile)) {
+            clearReserve();
             reportProgress(progress, L"VPN-профиль «" + profile.name + L"» отключён.");
             return;
         }
@@ -572,6 +659,12 @@ VpnVerificationResult VpnManager::connectAndVerify(
     const VpnProgressCallback& progress) {
 #ifdef DISKCONTROL_TESTING
     if (gNetworkOperationsStubbedForTests) {
+        if (gDialErrorForTests) {
+            DWORD error = gDialErrorForTests;
+            gDialErrorForTests = 0;
+            if (canUseReserve(profile, error)) throw ChannelUnavailable("Test timeout");
+            throw std::runtime_error("Test dial failed");
+        }
         if (!profile.enabled) {
             throw std::runtime_error("Test network profile is incomplete.");
         }
@@ -645,6 +738,10 @@ VpnVerificationResult VpnManager::connectAndVerify(
         if (error != ERROR_SUCCESS) {
             if (openedConnection) {
                 RasHangUpW(openedConnection);
+            }
+            if (canUseReserve(profile, error)) {
+                for (int attempt = 0; attempt < 20 && isConnected(profile); ++attempt) Sleep(100);
+                throw ChannelUnavailable(rasError("VPN connection", error).what());
             }
             throw rasError("VPN connection", error);
         }
@@ -745,8 +842,14 @@ std::wstring VpnManager::allUsersPhonebook() {
 }
 
 #ifdef DISKCONTROL_TESTING
+void VpnManager::failNextDialForTests(DWORD error) {
+    gDialErrorForTests = error;
+}
+
 void VpnManager::setNetworkOperationsStubbedForTests(bool enabled) {
     gNetworkOperationsStubbedForTests = enabled;
+    gDialErrorForTests = 0;
+    clearReserve();
 }
 #endif
 
@@ -977,4 +1080,47 @@ VpnNameMatch matchVpnChoiceName(const std::vector<std::wstring>& names, const st
         result.kind = VpnNameMatchKind::Ambiguous;
     }
     return result;
+}
+
+unsigned long VpnManager::createUserVpn(const std::wstring& book, const std::wstring& name,
+    const std::wstring& host, bool ikev2) {
+    // Never let RAS fall back to the administrator's default phonebook.
+    const auto separator = book.find_last_of(L'\\');
+    if (separator == std::wstring::npos || book.substr(separator + 1) != L"rasphone.pbk" ||
+        name.empty() || name.size() > RAS_MaxEntryName || host.empty() ||
+        host.size() > RAS_MaxPhoneNumber || host.find_first_of(L" \t\r\n/\\@?#") != std::wstring::npos)
+        return ERROR_INVALID_PARAMETER;
+    if (host.find(L':') != std::wstring::npos) {
+        IN6_ADDR ipv6{};
+        if (InetPtonW(AF_INET6, host.c_str(), &ipv6) != 1) return ERROR_INVALID_PARAMETER;
+    }
+    const int created = SHCreateDirectoryExW(nullptr, book.substr(0, separator).c_str(), nullptr);
+    if (created != ERROR_SUCCESS && created != ERROR_ALREADY_EXISTS && created != ERROR_FILE_EXISTS)
+        return created;
+    const DWORD check = RasValidateEntryNameW(book.c_str(), name.c_str());
+    if (check != ERROR_SUCCESS) {
+        if (check != ERROR_FILE_NOT_FOUND && check != ERROR_CANNOT_OPEN_PHONEBOOK) return check;
+        if (GetFileAttributesW(book.c_str()) != INVALID_FILE_ATTRIBUTES ||
+            GetLastError() != ERROR_FILE_NOT_FOUND) return check;
+    }
+
+    RASENTRYW entry{};
+    entry.dwSize = sizeof(entry);
+    entry.dwType = RASET_Vpn;
+    entry.dwVpnStrategy = ikev2 ? 7 : 5; // VS_Ikev2Only / VS_SstpOnly (missing in older headers)
+    entry.dwfNetProtocols = RASNP_Ip;
+    entry.dwFramingProtocol = RASFP_Ppp;
+    entry.dwEncryptionType = ET_Require;
+    entry.dwfOptions = RASEO_RequireMsCHAP2 | RASEO_RequireDataEncryption | RASEO_RemoteDefaultGateway;
+    wcscpy_s(entry.szDeviceType, L"vpn");
+    wcscpy_s(entry.szLocalPhoneNumber, host.c_str());
+    DWORD result = RasSetEntryPropertiesW(book.c_str(), name.c_str(), &entry, sizeof(entry), nullptr, 0);
+    if (result != ERROR_SUCCESS) return result;
+    RASENTRYW saved{};
+    saved.dwSize = sizeof(saved);
+    DWORD size = sizeof(saved);
+    result = RasGetEntryPropertiesW(book.c_str(), name.c_str(), &saved, &size, nullptr, nullptr);
+    if (result != ERROR_SUCCESS) return result;
+    return saved.dwType == RASET_Vpn && saved.dwVpnStrategy == entry.dwVpnStrategy &&
+        host == saved.szLocalPhoneNumber ? ERROR_SUCCESS : ERROR_INVALID_DATA;
 }

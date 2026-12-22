@@ -860,12 +860,13 @@ std::wstring disconnectReleasedTokenVpnBestEffort(
             }
         }
 
+        const auto actual = VpnManager::sessionProfile(*profile);
         VpnManager::disconnect(
-            *profile,
+            actual,
             [&trace](const std::wstring& message) { trace.step(message); });
         AuditLogger::logDeviceAction(
-            L"VPN DISCONNECT", released, L"OK", L"profileId=" + profile->id + L"; profileName=" + profile->name);
-        return L" VPN-профиль «" + profile->name + L"» отключён.";
+            L"VPN DISCONNECT", released, L"OK", L"profileId=" + profile->id + L"; profileName=" + actual.name);
+        return L" VPN-профиль «" + actual.name + L"» отключён.";
     }
     catch (const std::exception& error) {
         trace.step(L"Токен уже освобождён, но VPN оставлен включённым. " +
@@ -981,7 +982,7 @@ std::wstring DeviceAccessService::useDevice(
 
         if (progress) progress(2, 9, L"Проверяем ранее подключённые токены");
         IpcClient preparationIpc(policy.pipeName());
-        prepareVpnForTokenConnection(policy, preparationIpc, verified, vpnProfile, trace, progress);
+        prepareVpnForTokenConnection(policy, preparationIpc, verified, VpnManager::sessionProfile(vpnProfile), trace, progress);
         const std::wstring channelName = vpnProfile.mode == VpnProfileMode::Direct
             ? (vpnProfile.name.empty() ? L"Без VPN" : vpnProfile.name)
             : L"VPN Windows «" + vpnProfile.name + L"»";
@@ -996,12 +997,13 @@ std::wstring DeviceAccessService::useDevice(
                 L"; server=" + vpnProfile.serverAddress);
         try {
             if (progress) progress(5, 9, L"Подключаем нужный VPN и проверяем внешний IP");
-            const VpnVerificationResult vpn = VpnManager::connectAndVerify(
-                vpnProfile,
+            const VpnVerificationResult vpn = VpnManager::connectWithReserve(
+                vpnProfile, policy.vpnProfiles(), false,
                 [&trace, &progress](const std::wstring& message) {
                     trace.step(message);
                     if (progress) progress(5, 9, message);
                 });
+            preparedProfile = VpnManager::sessionProfile(vpnProfile);
             verifiedPublicIp = vpn.publicIp;
             AuditLogger::logDeviceAction(
                 L"VPN VERIFY",
@@ -1075,8 +1077,10 @@ std::wstring DeviceAccessService::useDevice(
         trace.step(L"Токен подключён. Использованный внешний IP: " +
             (verifiedPublicIp.empty() ? L"не определён" : verifiedPublicIp) +
             L". Операция завершена успешно.");
-        const std::wstring message = timerSaved ? L"Токен подключён. Таймер сохранён на компьютере."
+        std::wstring message = timerSaved ? L"Токен подключён. Таймер сохранён на компьютере."
             : L"Токен подключён, но таймер сохранить не удалось. Обратитесь к администратору.";
+        if (preparedProfile.name != vpnProfile.name)
+            message = L"Основной VPN «" + vpnProfile.name + L"» недоступен. Подключено через VPN - Резерв. " + message;
         AuditLogger::logDeviceAction(L"USE", verified, L"OK",
             L"operationId=" + trace.id() + L"; elapsedMs=" + std::to_wstring(trace.elapsedMs()) +
                 L"; profileId=" + preparedProfile.id + L"; profileName=" + preparedProfile.name +
@@ -1540,17 +1544,28 @@ std::wstring DeviceAccessService::applyDeviceAccessChanges(
     }
 }
 
-std::wstring DeviceAccessService::verifyVpnForDevice(const DeviceViewModel& device) const {
+std::wstring DeviceAccessService::verifyVpnForDevice(const DeviceViewModel& device, bool* switched) const {
     try {
         PolicyManager policy;
         VpnProfile profile;
         if (!policy.tryGetVpnProfileForDevice(toParsedDevice(device), profile)) {
             throw std::runtime_error("Network profile is not assigned to the token.");
         }
-        const VpnVerificationResult result = VpnManager::verifyConnected(profile);
+        const auto actual = VpnManager::sessionProfile(profile);
+        if (profile.name != actual.name && std::any_of(policy.vpnProfiles().begin(), policy.vpnProfiles().end(),
+                [&](const auto& item) { return !item.enabled && equalsIgnoreCase(item.name, actual.name); }))
+            throw std::runtime_error("VPN profile is disabled by policy.");
+        const bool dropped = actual.mode == VpnProfileMode::WindowsVpn && actual.enabled &&
+            !VpnManager::isConnected(actual) && VpnManager::activeConnections().empty() &&
+            DeviceParser::isLocalUsage(DeviceParser::parseUsage(device.inUseBy, PolicyManager::currentUserName()),
+                UsageStateStore::currentComputerName());
+        const VpnVerificationResult result = dropped
+            ? VpnManager::connectWithReserve(profile, policy.vpnProfiles(), true)
+            : VpnManager::verifyConnected(actual);
+        if (dropped && switched) *switched = true;
         AuditLogger::logDeviceAction(
             L"VPN WATCHDOG", device, L"OK",
-            L"profileId=" + profile.id + L"; profileName=" + profile.name +
+            L"profileId=" + profile.id + L"; profileName=" + result.profileName +
                 L"; publicIp=" + result.publicIp +
                 L"; preservedLocalRoutes=" + std::to_wstring(result.preservedLocalRouteCount));
         return result.publicIp;
@@ -1930,6 +1945,15 @@ std::vector<DeviceViewModel> DeviceAccessService::listDevices(
                 view.infoInUseBy = infoInUseBy;
                 view.vpnProfileId = vpnProfileIdForDevice(device, activeRules);
                 view.vpnProfileDisplay = vpnProfileDisplayName(view.vpnProfileId, policy.vpnProfiles());
+                if (connectedByCurrentUser && policyUser.empty()) {
+                    for (const auto& assigned : policy.vpnProfiles()) {
+                        if (equalsIgnoreCase(assigned.id, view.vpnProfileId) &&
+                            VpnManager::sessionProfile(assigned).name != assigned.name) {
+                            view.vpnProfileDisplay = L"VPN - Резерв (недоступен: " + assigned.name + L")";
+                            break;
+                        }
+                    }
+                }
                 result.push_back(std::move(view));
             }
             ++processed;

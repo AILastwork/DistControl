@@ -78,7 +78,7 @@ public:
     UsageStateRecord refreshUsageTimer(const DeviceViewModel& device) const;
     void requestUsageStateSync() const;
     size_t pendingUsageSyncCount() const;
-    std::wstring verifyVpnForDevice(const DeviceViewModel& device) const;
+    std::wstring verifyVpnForDevice(const DeviceViewModel& device, bool* switched = nullptr) const;
     std::wstring assignDeviceToCurrentUser(const DeviceViewModel& device) const;
     std::wstring assignDeviceToUser(const DeviceViewModel& device, const std::wstring& userName) const;
     std::wstring removeDeviceFromUser(const DeviceViewModel& device, const std::wstring& userName) const;

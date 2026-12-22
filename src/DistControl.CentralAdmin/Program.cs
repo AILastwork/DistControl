@@ -701,31 +701,47 @@ namespace DistControl.CentralAdmin
 
         private const string AddressFile = @"\\dfs\fs\IT\soft\DistKontrol\ServerConfig\server-url.txt";
 
-        private static string NormalizeAddress(string value)
-        {
-            Uri uri;
-            if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out uri) ||
-                (uri.Scheme != "http" && uri.Scheme != "https") || uri.IsLoopback ||
-                uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
-                uri.Query.Length != 0 || uri.Fragment.Length != 0)
-                throw new InvalidDataException("Требуется сетевой адрес сервера, например http://server:8765.");
-            return uri.GetLeftPart(UriPartial.Authority);
-        }
-
         private async Task PublishAddressAsync()
         {
             try
             {
-                string address = NormalizeAddress(serverText.Text);
-                if (MessageBox.Show(this, "Переключить зарегистрированные агенты на " + address +
-                    "?\r\n" + AddressFile, "Публикация адреса в DFS", MessageBoxButtons.YesNo,
+                SetBusy(true, "Чтение списка серверов из DFS…");
+                string original = await Task.Run(() => ServerAddresses.Read(AddressFile));
+                string address;
+                string[] addresses;
+                using (var form = new Form { Text = "Адреса серверов в DFS", ClientSize = new Size(520, 275),
+                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                    MaximizeBox = false, MinimizeBox = false })
+                {
+                    var input = new TextBox { Multiline = true, AcceptsReturn = true, ScrollBars = ScrollBars.Vertical,
+                        Left = 12, Top = 50, Width = 496, Height = 175, Text = (original ?? serverText.Text).Replace("\r", "").Replace("\n", Environment.NewLine) };
+                    var publish = new Button { Text = "Опубликовать", Left = 280, Top = 235, Width = 120, DialogResult = DialogResult.OK };
+                    var cancel = new Button { Text = "Отмена", Left = 408, Top = 235, Width = 100, DialogResult = DialogResult.Cancel };
+                    form.Controls.Add(new Label { Left = 12, Top = 10, Width = 496, Height = 38,
+                        Text = "По одному адресу в строке, например http://server:8765 (до 8 адресов).\r\nАгент выберет первый сервер, подтвердивший регистрацию." });
+                    form.Controls.AddRange(new Control[] { input, publish, cancel });
+                    form.CancelButton = cancel;
+                    if (form.ShowDialog(this) != DialogResult.OK) return;
+                    addresses = ServerAddresses.Parse(input.Text, message => { throw new InvalidDataException(message); });
+                    address = String.Join(Environment.NewLine, addresses);
+                }
+                if (Encoding.UTF8.GetByteCount(address) > 2048) throw new InvalidDataException("Список больше 2048 байт.");
+                if (MessageBox.Show(this, "Опубликовать список для зарегистрированных агентов?\r\n" + address +
+                    "\r\n" + AddressFile, "Публикация в DFS", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-                SetBusy(true, "Проверка сервера и запись адреса в DFS…");
+                SetBusy(true, "Проверка серверов и запись в DFS…");
                 await Task.Run(delegate
                 {
-                    CentralApi target = new CentralApi { ServerUrl = address };
-                    if (target.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null) == null)
-                        throw new InvalidDataException("Сервер не вернул список компьютеров.");
+                    var errors = new List<string>();
+                    string verified = ServerAddresses.FirstVerified(addresses, "", delegate(string candidate)
+                    {
+                        CentralApi target = new CentralApi { ServerUrl = candidate };
+                        if (target.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null) == null)
+                            throw new InvalidDataException("Сервер не вернул список компьютеров.");
+                    }, errors.Add);
+                    if (verified == null) throw new InvalidDataException(String.Join(Environment.NewLine, errors));
+                    if (ServerAddresses.Read(AddressFile) != original)
+                        throw new IOException("Адреса в DFS изменились. Откройте список заново.");
                     string temp = AddressFile + "." + Guid.NewGuid().ToString("N");
                     try
                     {
@@ -735,7 +751,7 @@ namespace DistControl.CentralAdmin
                     }
                     finally { if (File.Exists(temp)) File.Delete(temp); }
                 });
-                SetOperationResult("Адрес опубликован в DFS. Агенты проверят регистрацию при опросе.");
+                SetOperationResult("Список опубликован в DFS. Агенты проверят регистрацию при опросе.");
             }
             catch (Exception error) { ShowError(error); }
             finally { SetBusy(false, null); }

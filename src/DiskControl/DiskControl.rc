@@ -83,6 +83,24 @@ BEGIN
     LTEXT           "Нажмите значение в столбце VPN: выберите из списка или вставьте скопированное название (Ctrl+V) и нажмите Enter.", IDC_VPN_BULK_HINT, 10, 323, 600, 18
     PUSHBUTTON      "Автосопоставить", IDC_VPN_BULK_AUTO_MATCH, 10, 346, 104, 18
     PUSHBUTTON      "Без VPN для всех ненастроенных", IDC_VPN_BULK_ALL_DIRECT, 120, 346, 150, 18
+    PUSHBUTTON      "Добавить VPN Windows...", IDC_VPN_CREATE, 276, 346, 148, 18
     DEFPUSHBUTTON   "Сохранить", IDC_VPN_BULK_SAVE, 430, 346, 84, 18
     PUSHBUTTON      "Закрыть", IDCANCEL, 522, 346, 88, 18
+END
+
+IDD_VPN_CREATE DIALOGEX 0, 0, 330, 164
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Добавить VPN Windows"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT "", IDC_VPN_OWNER, 10, 8, 310, 24
+    LTEXT "Имя VPN", -1, 10, 37, 78, 12
+    EDITTEXT IDC_VPN_NAME, 92, 34, 228, 16, ES_AUTOHSCROLL
+    LTEXT "Сервер (DNS/IP)", -1, 10, 59, 80, 12
+    EDITTEXT IDC_VPN_HOST, 92, 56, 228, 16, ES_AUTOHSCROLL
+    LTEXT "Протокол", -1, 10, 81, 78, 12
+    COMBOBOX IDC_VPN_PROTOCOL, 92, 78, 228, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Подключение сохраняется в Windows сразу, без пароля. Назначение токену сохраняется отдельно.", -1, 10, 104, 310, 24
+    DEFPUSHBUTTON "Создать", IDOK, 150, 136, 80, 18
+    PUSHBUTTON "Отмена", IDCANCEL, 240, 136, 80, 18
 END

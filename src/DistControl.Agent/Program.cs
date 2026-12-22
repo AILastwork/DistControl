@@ -185,17 +185,6 @@ namespace DistControl.Agent
 
         private const string AddressFile = @"\\dfs\fs\IT\soft\DistKontrol\ServerConfig\server-url.txt";
 
-        private static string NormalizeAddress(string value)
-        {
-            Uri uri;
-            if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out uri) ||
-                (uri.Scheme != "http" && uri.Scheme != "https") || uri.IsLoopback ||
-                uri.UserInfo.Length != 0 || uri.AbsolutePath != "/" ||
-                uri.Query.Length != 0 || uri.Fragment.Length != 0)
-                throw new InvalidDataException("Требуется сетевой адрес сервера, например http://server:8765.");
-            return uri.GetLeftPart(UriPartial.Authority);
-        }
-
         private void CheckPublishedAddress()
         {
             if (String.IsNullOrEmpty(token) || String.IsNullOrEmpty(config.ClientId)) return;
@@ -203,24 +192,29 @@ namespace DistControl.Agent
             try
             {
                 if (addressRead == null) return;
-                string address = addressRead.Result;
-                if (address == null || String.Equals(address, config.ServerUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) return;
-                if (config.ServerUrl.StartsWith("https:", StringComparison.OrdinalIgnoreCase) && address.StartsWith("http:"))
-                    throw new InvalidDataException("Переход с HTTPS на HTTP запрещён.");
-                string previous = config.ServerUrl;
-                config.ServerUrl = address;
-                try
+                string text = addressRead.Result;
+                if (text == null) return;
+                string previous = config.ServerUrl ?? "";
+                string[] addresses = ServerAddresses.Parse(text, Log);
+                string address = ServerAddresses.FirstVerified(addresses, previous, delegate(string candidate)
                 {
-                    string nonce = Guid.NewGuid().ToString("N");
-                    var reply = SendJson<Dictionary<string, string>>("POST", "/api/v1/server-proof",
-                        new { id = config.ClientId, nonce = nonce }, false);
-                    using (var mac = new HMACSHA256(Encoding.UTF8.GetBytes(Sha256(token))))
+                    config.ServerUrl = candidate;
+                    try
                     {
-                        string expected = Convert.ToBase64String(mac.ComputeHash(Encoding.UTF8.GetBytes("DistControl/server/" + nonce)));
-                        if (reply["proof"] != expected) throw new InvalidDataException("Сервер не подтвердил регистрацию.");
+                        string nonce = Guid.NewGuid().ToString("N");
+                        var reply = SendJson<Dictionary<string, string>>("POST", "/api/v1/server-proof",
+                            new { id = config.ClientId, nonce = nonce }, false);
+                        using (var mac = new HMACSHA256(Encoding.UTF8.GetBytes(Sha256(token))))
+                        {
+                            string expected = Convert.ToBase64String(mac.ComputeHash(Encoding.UTF8.GetBytes("DistControl/server/" + nonce)));
+                            if (reply["proof"] != expected) throw new InvalidDataException("Сервер не подтвердил регистрацию.");
+                        }
                     }
-                    SaveConfig();
-                }
+                    finally { config.ServerUrl = previous; }
+                }, Log);
+                if (address == null || String.Equals(address, previous.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)) return;
+                config.ServerUrl = address;
+                try { SaveConfig(); }
                 catch { config.ServerUrl = previous; throw; }
                 Log("Сохранён адрес сервера из DFS: " + address);
             }
@@ -229,9 +223,7 @@ namespace DistControl.Agent
             {
                 addressRead = System.Threading.Tasks.Task.Run(delegate
                 {
-                    if (!File.Exists(AddressFile)) return (string)null;
-                    if (new FileInfo(AddressFile).Length > 2048) throw new InvalidDataException("Слишком длинный адрес DFS.");
-                    return NormalizeAddress(File.ReadAllText(AddressFile));
+                    return ServerAddresses.Read(AddressFile);
                 });
             }
         }
@@ -992,9 +984,10 @@ namespace DistControl.Agent
             Uri baseUri = new Uri(address.EndsWith("/") ? address : address + "/");
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(new Uri(baseUri, path.TrimStart('/')));
             request.Method = method;
-            if (path == "/api/v1/server-proof") request.AllowAutoRedirect = false;
-            request.Timeout = 20000;
-            request.ReadWriteTimeout = 60000;
+            bool proof = path == "/api/v1/server-proof";
+            if (proof) request.AllowAutoRedirect = false;
+            request.Timeout = proof ? 3000 : 20000;
+            request.ReadWriteTimeout = proof ? 3000 : 60000;
             request.KeepAlive = false;
             if (authenticated)
             {
