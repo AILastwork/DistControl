@@ -103,6 +103,7 @@
     <ClCompile Include="..\DiskControl\WinMain.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\DiskControl\AdminAppearance.h" />
     <ClInclude Include="..\DiskControl\AuditLogger.h" />
     <ClInclude Include="..\DiskControl\DeviceAccessService.h" />
     <ClInclude Include="..\DiskControl\DeviceParser.h" />

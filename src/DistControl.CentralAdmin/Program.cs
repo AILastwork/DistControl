@@ -342,6 +342,7 @@ namespace DistControl.CentralAdmin
             settingsPath = Path.Combine(localAppData, "DistControlCentralAdmin", "settings.json");
             legacySettingsPath = Path.Combine(localAppData, "DistControl", "central-admin.json");
             BuildUi();
+            ConsoleAppearance.Apply(this);
             LoadSettings();
             updateStatusTimer.Interval = 3000;
             updateStatusTimer.Tick += async delegate
@@ -363,7 +364,7 @@ namespace DistControl.CentralAdmin
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             Controls.Add(root);
 
-            TableLayoutPanel connection = new TableLayoutPanel();
+            TableLayoutPanel connection = new TableLayoutPanel { BackColor = ConsoleAppearance.Use(ConsoleAppearance.Paper, SystemColors.Control) };
             connection.Dock = DockStyle.Fill;
             connection.Padding = new Padding(8, 7, 8, 5);
             connection.ColumnCount = 4;
@@ -376,6 +377,7 @@ namespace DistControl.CentralAdmin
             serverText.TextChanged += delegate { UpdateConnectionStatus(); };
             connection.Controls.Add(serverText, 1, 0);
             connectButton.Text = "Подключиться";
+            StylePrimary(connectButton);
             connectButton.Dock = DockStyle.Fill;
             connectButton.Click += async delegate { await ConnectAsync(); };
             connection.Controls.Add(connectButton, 2, 0);
@@ -384,7 +386,7 @@ namespace DistControl.CentralAdmin
 
             operationPanel.Dock = DockStyle.Fill;
             operationPanel.Padding = new Padding(10, 5, 10, 5);
-            operationPanel.BackColor = SystemInformation.HighContrast ? SystemColors.Control : Color.FromArgb(234, 241, 245);
+            operationPanel.BackColor = ConsoleAppearance.Use(ConsoleAppearance.Header, SystemColors.Control);
             TableLayoutPanel operationLayout = new TableLayoutPanel();
             operationLayout.Dock = DockStyle.Fill;
             operationLayout.ColumnCount = 2;
@@ -417,7 +419,7 @@ namespace DistControl.CentralAdmin
                 BorderSides = ToolStripStatusLabelBorderSides.Right,
                 Padding = new Padding(2, 0, 8, 0)
             });
-            statusLabel.Text = "Пользователь  " + (localAccount.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase)
+            statusLabel.Text = "  ·  Пользователь  " + (localAccount.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase)
                 ? localAccount.Substring(localPrefix.Length) : localAccount);
             statusStrip.Items.Add(statusLabel);
             statusStrip.Items.Add(new ToolStripStatusLabel(DistControl.VersionFooter.Text));
@@ -1045,11 +1047,11 @@ namespace DistControl.CentralAdmin
                 {
                     string status = Convert.ToString(row.Cells["Состояние"].Value);
                     if (status.IndexOf("Отклонена", StringComparison.OrdinalIgnoreCase) >= 0)
-                        row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(251, 233, 232);
+                        row.DefaultCellStyle.BackColor = ConsoleAppearance.Use(ConsoleAppearance.NegativeTint, SystemColors.Window);
                     else if (status.IndexOf("Разрешена", StringComparison.OrdinalIgnoreCase) >= 0)
-                        row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(231, 246, 239);
+                        row.DefaultCellStyle.BackColor = ConsoleAppearance.Use(ConsoleAppearance.PositiveTint, SystemColors.Window);
                     else
-                        row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(252, 245, 228);
+                        row.DefaultCellStyle.BackColor = ConsoleAppearance.Use(ConsoleAppearance.Header, SystemColors.Window);
                 }
             }
             finally { refreshingEnrollments = false; }
@@ -1276,11 +1278,11 @@ namespace DistControl.CentralAdmin
                 if (!String.IsNullOrWhiteSpace(client.LastError) ||
                     (!String.IsNullOrWhiteSpace(client.UpdateStatus) &&
                      client.UpdateStatus.IndexOf("не установлено", StringComparison.OrdinalIgnoreCase) >= 0))
-                    row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(251, 233, 232);
+                    row.DefaultCellStyle.BackColor = ConsoleAppearance.Use(ConsoleAppearance.NegativeTint, SystemColors.Window);
                 else if (!String.IsNullOrWhiteSpace(client.DesiredVersion) && VersionsEquivalent(client.AppVersion, client.DesiredVersion))
-                    row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(231, 246, 239);
+                    row.DefaultCellStyle.BackColor = ConsoleAppearance.Use(ConsoleAppearance.PositiveTint, SystemColors.Window);
                 else if (!String.IsNullOrWhiteSpace(client.DesiredVersion))
-                    row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(252, 245, 228);
+                    row.DefaultCellStyle.BackColor = ConsoleAppearance.Use(ConsoleAppearance.Header, SystemColors.Window);
                 else if (!client.Online)
                     row.DefaultCellStyle.ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Muted;
             }
@@ -2067,7 +2069,7 @@ namespace DistControl.CentralAdmin
                 MultiSelect = false,
                 RowHeadersVisible = false,
                 ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
-                BackgroundColor = SystemColors.Window,
+                BackgroundColor = ConsoleAppearance.Use(ConsoleAppearance.Paper, SystemColors.Window),
                 BorderStyle = BorderStyle.FixedSingle,
                 CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
                 ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single
@@ -2078,13 +2080,14 @@ namespace DistControl.CentralAdmin
             if (!SystemInformation.HighContrast)
             {
                 grid.EnableHeadersVisualStyles = false;
-                grid.GridColor = Color.FromArgb(228, 234, 240);
-                grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(232, 240, 245);
+                grid.GridColor = ConsoleAppearance.Rule;
+                grid.ColumnHeadersDefaultCellStyle.BackColor = ConsoleAppearance.Header;
                 grid.ColumnHeadersDefaultCellStyle.ForeColor = Ink;
                 grid.DefaultCellStyle.ForeColor = Ink;
-                grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(214, 237, 239);
+                grid.DefaultCellStyle.BackColor = ConsoleAppearance.Paper;
+                grid.DefaultCellStyle.SelectionBackColor = ConsoleAppearance.AccentTint;
                 grid.DefaultCellStyle.SelectionForeColor = Ink;
-                grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+                grid.AlternatingRowsDefaultCellStyle.BackColor = ConsoleAppearance.Alternate;
                 grid.CellFormatting += FormatStatusCell;
             }
             return grid;
@@ -2181,7 +2184,7 @@ namespace DistControl.CentralAdmin
             operationProgress.Visible = busy;
             if (busy)
             {
-                operationPanel.BackColor = SystemInformation.HighContrast ? SystemColors.Control : Color.FromArgb(231, 242, 250);
+                operationPanel.BackColor = ConsoleAppearance.Use(ConsoleAppearance.Header, SystemColors.Control);
                 operationProgress.Style = determinate ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
                 operationProgress.MarqueeAnimationSpeed = determinate ? 0 : 25;
                 operationProgress.Value = 0;
@@ -2212,8 +2215,7 @@ namespace DistControl.CentralAdmin
         private void SetOperationResult(string text, bool error = false)
         {
             operationProgress.Visible = false;
-            operationPanel.BackColor = SystemInformation.HighContrast ? SystemColors.Control :
-                error ? Color.FromArgb(251, 233, 232) : Color.FromArgb(234, 241, 245);
+            operationPanel.BackColor = ConsoleAppearance.Use(error ? ConsoleAppearance.NegativeTint : ConsoleAppearance.PositiveTint, SystemColors.Control);
             operationLabel.Text = text;
             clientContextHint.SetToolTip(operationLabel, text);
         }

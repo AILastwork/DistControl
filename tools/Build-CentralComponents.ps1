@@ -44,6 +44,7 @@ Build-CSharp "DistControl.CentralAdmin.exe" `
       (Join-Path $root "src\DistControl.CentralAdmin\ProfilePicker.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\Selections.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\Workspace.cs"),
+      (Join-Path $root "src\DistControl.CentralAdmin\ConsoleAppearance.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\Computers.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\ServerPage.cs"),
       (Join-Path $root "src\Shared\VersionFooter.cs")) `

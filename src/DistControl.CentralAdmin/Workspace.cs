@@ -10,33 +10,31 @@ namespace DistControl.CentralAdmin
     {
         private enum Section { Overview, Computers, Tokens, Requests, Updates, Server }
 
-        private static readonly Color Canvas = Color.FromArgb(245, 247, 250);
-        private static readonly Color Ink = Color.FromArgb(23, 41, 58);
-        private static readonly Color Muted = Color.FromArgb(77, 96, 116);
-        private static readonly Color Accent = Color.FromArgb(0, 106, 111);
-        private static readonly Color Sidebar = Color.FromArgb(21, 39, 55);
+        private static readonly Color Canvas = ConsoleAppearance.Canvas;
+        private static readonly Color Ink = ConsoleAppearance.Ink;
+        private static readonly Color Muted = ConsoleAppearance.Muted;
         private readonly Panel workspace = new Panel { Dock = DockStyle.Fill };
         private readonly Dictionary<Section, Control> sectionViews = new Dictionary<Section, Control>();
-        private readonly Dictionary<Section, Button> sectionButtons = new Dictionary<Section, Button>();
+        private readonly Dictionary<Section, ConsoleAppearance.NavigationButton> sectionButtons = new Dictionary<Section, ConsoleAppearance.NavigationButton>();
         private readonly Label sectionHeading = new Label { Dock = DockStyle.Top, Height = 44, TextAlign = ContentAlignment.MiddleLeft };
         private readonly Label connectionStatus = new Label { AutoSize = true, Anchor = AnchorStyles.Left };
         private readonly TabControl overviewTabs = new TabControl { Dock = DockStyle.Fill };
         private readonly TabControl tokenTabs = new TabControl { Dock = DockStyle.Fill };
         private readonly TabControl serverTabs = new TabControl { Dock = DockStyle.Fill };
-        private readonly Button offlineMetric = SummaryButton("ПК без связи");
-        private readonly Button requestsMetric = SummaryButton("Новые заявки");
-        private readonly Button activeMetric = SummaryButton("Активные токены");
-        private readonly Button updateErrorsMetric = SummaryButton("Ошибки обновления");
+        private readonly ConsoleAppearance.MetricButton offlineMetric = new ConsoleAppearance.MetricButton("ПК без связи");
+        private readonly ConsoleAppearance.MetricButton requestsMetric = new ConsoleAppearance.MetricButton("Новые заявки");
+        private readonly ConsoleAppearance.MetricButton activeMetric = new ConsoleAppearance.MetricButton("Активные токены");
+        private readonly ConsoleAppearance.MetricButton updateErrorsMetric = new ConsoleAppearance.MetricButton("Ошибки обновления");
         private Section activeSection;
 
         private void BuildWorkspace(TableLayoutPanel root)
         {
             var navigation = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8,
                 Padding = new Padding(9, 9, 9, 9), Margin = Padding.Empty,
-                BackColor = SystemInformation.HighContrast ? SystemColors.Control : Sidebar };
+                BackColor = ConsoleAppearance.Use(ConsoleAppearance.Paper, SystemColors.Control) };
             var brand = new Label { Text = "DistControl", Dock = DockStyle.Fill, Padding = new Padding(11, 0, 0, 0),
                 TextAlign = ContentAlignment.MiddleLeft, Font = new Font(Font.FontFamily, 13F, FontStyle.Bold),
-                ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : Color.White };
+                ForeColor = ConsoleAppearance.Use(Ink, SystemColors.ControlText) };
             navigation.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             navigation.Controls.Add(brand, 0, 0);
 
@@ -57,7 +55,7 @@ namespace DistControl.CentralAdmin
 
             var content = new Panel { Dock = DockStyle.Fill, BackColor = SystemInformation.HighContrast ? SystemColors.Window : Canvas,
                 Padding = new Padding(16, 2, 16, 12), Margin = Padding.Empty };
-            sectionHeading.Font = new Font(Font.FontFamily, 17F, FontStyle.Bold);
+            sectionHeading.Font = new Font("Georgia", 21F, FontStyle.Regular);
             sectionHeading.ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Ink;
             content.Controls.Add(workspace);
             content.Controls.Add(sectionHeading);
@@ -81,11 +79,10 @@ namespace DistControl.CentralAdmin
 
         private void AddSection(TableLayoutPanel navigation, Section section, string name, Control view)
         {
-            var button = new Button { Text = name, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+            var button = new ConsoleAppearance.NavigationButton { Text = name, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
                 Padding = new Padding(11, 0, 0, 0), Margin = new Padding(0, 2, 0, 2),
                 FlatStyle = SystemInformation.HighContrast ? FlatStyle.Standard : FlatStyle.Flat };
             button.FlatAppearance.BorderSize = 0;
-            button.FlatAppearance.MouseOverBackColor = Color.FromArgb(38, 63, 83);
             button.Click += delegate { ShowSection(section); };
             navigation.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
             navigation.Controls.Add(button, 0, sectionButtons.Count + 1);
@@ -105,9 +102,12 @@ namespace DistControl.CentralAdmin
             {
                 bool selected = entry.Key == section;
                 entry.Value.AccessibleDescription = selected ? "Текущий раздел" : "";
-                if (SystemInformation.HighContrast) continue;
-                entry.Value.BackColor = selected ? Accent : Sidebar;
-                entry.Value.ForeColor = Color.White;
+                entry.Value.Selected = selected;
+                if (SystemInformation.HighContrast)
+                {
+                    entry.Value.BackColor = selected ? SystemColors.Highlight : SystemColors.Control;
+                    entry.Value.ForeColor = selected ? SystemColors.HighlightText : SystemColors.ControlText;
+                }
             }
             sectionHeading.Text = sectionButtons[section].Text;
             UpdateActiveView();
@@ -132,35 +132,21 @@ namespace DistControl.CentralAdmin
                 api.ServerUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
             connectionStatus.Text = api == null ? "Сервер не подключён" :
                 editingAddress ? "Активен прежний адрес" : "Подключено";
-            connectionStatus.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : api == null ? Muted : Accent;
+            connectionStatus.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : api == null ? Muted : ConsoleAppearance.Positive;
             connectionStatus.AccessibleDescription = api == null ? "" : api.ServerUrl;
             clientContextHint.SetToolTip(connectionStatus, connectionStatus.AccessibleDescription);
-        }
-
-        private static Button SummaryButton(string caption)
-        {
-            var button = new Button { Text = caption + "\r\n—", AccessibleName = caption, Dock = DockStyle.Fill,
-                Height = 62, TextAlign = ContentAlignment.MiddleLeft, Margin = new Padding(0, 0, 7, 0),
-                Padding = new Padding(12, 0, 2, 0), AutoEllipsis = true };
-            if (!SystemInformation.HighContrast)
-            {
-                button.FlatStyle = FlatStyle.Flat;
-                button.FlatAppearance.BorderColor = Color.FromArgb(217, 226, 234);
-                button.BackColor = Color.White;
-                button.ForeColor = Ink;
-                button.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
-            }
-            return button;
         }
 
         private void BuildOverview()
         {
             var metrics = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 4, RowCount = 1,
-                Height = 73, Padding = new Padding(0, 8, 0, 3) };
+                Height = 105, Padding = new Padding(0, 9, 0, 6), BackColor = ConsoleAppearance.Use(Canvas, SystemColors.Control) };
             metrics.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             foreach (var button in new[] { offlineMetric, requestsMetric, activeMetric, updateErrorsMetric })
             {
                 metrics.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+                button.Margin = new Padding(0, 0, 8, 0);
+                button.Dock = DockStyle.Fill;
                 metrics.Controls.Add(button);
             }
             offlineMetric.Click += delegate
@@ -189,16 +175,10 @@ namespace DistControl.CentralAdmin
 
         private void SetOverviewMetrics(int? offline, int? pending, int? active, int? errors)
         {
-            SetMetric(offlineMetric, offline);
-            SetMetric(requestsMetric, pending);
-            SetMetric(activeMetric, active);
-            SetMetric(updateErrorsMetric, errors);
-        }
-
-        private static void SetMetric(Button button, int? count)
-        {
-            button.Text = button.AccessibleName + "\r\n" + (count.HasValue ? count.Value.ToString() : "—");
-            button.Enabled = count.HasValue;
+            offlineMetric.SetCount(offline);
+            requestsMetric.SetCount(pending);
+            activeMetric.SetCount(active);
+            updateErrorsMetric.SetCount(errors);
         }
 
         private static bool HasUpdateError(ClientSummary client)
@@ -218,12 +198,7 @@ namespace DistControl.CentralAdmin
 
         private static void StylePrimary(Button button)
         {
-            button.Height = 29;
-            if (SystemInformation.HighContrast) return;
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 0;
-            button.BackColor = Accent;
-            button.ForeColor = Color.White;
+            ConsoleAppearance.Primary(button);
         }
     }
 }

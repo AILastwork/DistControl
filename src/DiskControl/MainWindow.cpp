@@ -1,5 +1,6 @@
 ﻿#include "MainWindow.h"
 
+#include "AdminAppearance.h"
 #include "AuditLogger.h"
 #include "DeviceParser.h"
 #include "PolicyManager.h"
@@ -790,6 +791,9 @@ bool commitBulkVpnEditor(HWND dialog, VpnBulkDialogData& data) {
 }
 
 INT_PTR CALLBACK createVpnDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+    INT_PTR paintResult = FALSE;
+    if (kAdminBuild && AdminAppearance::paintDialogMessage(dialog, message, wParam, lParam, nullptr, IDOK, paintResult))
+        return paintResult;
     auto* data = reinterpret_cast<VpnBulkDialogData*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (message == WM_INITDIALOG) {
         data = reinterpret_cast<VpnBulkDialogData*>(lParam);
@@ -829,6 +833,10 @@ INT_PTR CALLBACK createVpnDialogProc(HWND dialog, UINT message, WPARAM wParam, L
 }
 
 INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam) {
+    const HWND list = GetDlgItem(dialog, IDC_VPN_BULK_LIST);
+    INT_PTR paintResult = FALSE;
+    if (kAdminBuild && AdminAppearance::paintDialogMessage(dialog, message, wParam, lParam, list, IDC_VPN_BULK_SAVE, paintResult))
+        return paintResult;
     auto* data = reinterpret_cast<VpnBulkDialogData*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (message == WM_INITDIALOG) {
         data = reinterpret_cast<VpnBulkDialogData*>(lParam);
@@ -840,9 +848,9 @@ INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPA
         }
         SetDlgItemTextW(dialog, IDC_VPN_BULK_USER, data->userName.c_str());
 
-        HWND list = GetDlgItem(dialog, IDC_VPN_BULK_LIST);
         ListView_SetExtendedListViewStyle(list,
             LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_HEADERDRAGDROP);
+        if (kAdminBuild) AdminAppearance::styleList(list);
         addColumn(list, 0, 210, L"Название токена");
         addColumn(list, 1, 170, L"Endpoint");
         addColumn(list, 2, 250, L"VPN");
@@ -863,7 +871,6 @@ INT_PTR CALLBACK vpnBulkDialogProc(HWND dialog, UINT message, WPARAM wParam, LPA
         return FALSE;
     }
 
-    HWND list = GetDlgItem(dialog, IDC_VPN_BULK_LIST);
     if (message == WM_NOTIFY && reinterpret_cast<NMHDR*>(lParam)->hwndFrom == list) {
         const auto* header = reinterpret_cast<NMHDR*>(lParam);
         if (header->code == NM_CLICK || header->code == NM_DBLCLK) {
@@ -2148,8 +2155,35 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         break;
+    case WM_ERASEBKGND:
+        if (kAdminBuild && AdminAppearance::enabled()) {
+            RECT client{};
+            GetClientRect(hwnd_, &client);
+            FillRect(reinterpret_cast<HDC>(wParam), &client, AdminAppearance::backgroundBrush());
+            return 1;
+        }
+        break;
+    case WM_SYSCOLORCHANGE:
+    case WM_SETTINGCHANGE:
+        if (kAdminBuild) {
+            AdminAppearance::styleList(listView_);
+            AdminAppearance::styleList(availableListView_);
+            InvalidateRect(hwnd_, nullptr, TRUE);
+        }
+        break;
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        if (kAdminBuild && AdminAppearance::enabled())
+            return AdminAppearance::controlColors(reinterpret_cast<HDC>(wParam), true);
+        break;
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wParam);
+        if (kAdminBuild && AdminAppearance::enabled()) {
+            const HWND control = reinterpret_cast<HWND>(lParam);
+            const COLORREF text = control == statusLabel_ && statusColor_ != CLR_DEFAULT ? statusColor_ :
+                control == versionLabel_ ? AdminAppearance::muted : AdminAppearance::ink;
+            return AdminAppearance::controlColors(dc, control == userInfoLabel_ || control == computerEdit_, text);
+        }
         SetBkColor(dc, GetSysColor(COLOR_WINDOW));
         if (reinterpret_cast<HWND>(lParam) == statusLabel_ && statusColor_ != CLR_DEFAULT) {
             SetTextColor(dc, statusColor_);
@@ -2157,6 +2191,16 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
     }
     case WM_NOTIFY:
+        if (kAdminBuild && lParam) {
+            const auto& header = *reinterpret_cast<NMHDR*>(lParam);
+            if (header.code == NM_CUSTOMDRAW && AdminAppearance::enabled()) {
+                auto& draw = *reinterpret_cast<NMCUSTOMDRAW*>(lParam);
+                if (draw.hdr.hwndFrom == listView_ || draw.hdr.hwndFrom == availableListView_)
+                    return AdminAppearance::drawRows(*reinterpret_cast<NMLVCUSTOMDRAW*>(lParam));
+                if (AdminAppearance::drawButton(draw, draw.hdr.hwndFrom == savePolicyButton_))
+                    return CDRF_SKIPDEFAULT;
+            }
+        }
         if (listView_ && reinterpret_cast<NMHDR*>(lParam)->hwndFrom == listView_) {
             const auto* header = reinterpret_cast<NMHDR*>(lParam);
             if (header->code == LVN_COLUMNCLICK) {
@@ -2508,6 +2552,8 @@ void MainWindow::createControls() {
             LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_HEADERDRAGDROP;
         ListView_SetExtendedListViewStyle(listView_, listStyle);
         ListView_SetExtendedListViewStyle(availableListView_, listStyle);
+        AdminAppearance::styleList(listView_);
+        AdminAppearance::styleList(availableListView_);
         addDeviceColumns(listView_, false);
         addDeviceColumns(availableListView_, false);
         loadListColumnLayout(listView_, 8, L"AdminAllowed");
@@ -2637,6 +2683,10 @@ void MainWindow::createFonts() {
     }
     if (statusFont_) {
         SendMessageW(statusLabel_, WM_SETFONT, reinterpret_cast<WPARAM>(statusFont_), FALSE);
+        if (kAdminBuild) {
+            for (HWND label : { userInfoLabel_, allowedTitleLabel_, availableTitleLabel_ })
+                SendMessageW(label, WM_SETFONT, reinterpret_cast<WPARAM>(statusFont_), FALSE);
+        }
         if (useButton_) {
             SendMessageW(useButton_, WM_SETFONT, reinterpret_cast<WPARAM>(statusFont_), FALSE);
         }

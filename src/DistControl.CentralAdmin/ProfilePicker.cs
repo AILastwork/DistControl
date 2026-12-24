@@ -180,6 +180,7 @@ namespace DistControl.CentralAdmin
                     machine, open, close });
                 dialog.AcceptButton = find;
                 dialog.CancelButton = close;
+                ConsoleAppearance.Apply(dialog);
                 dialog.ShowDialog(parent);
             }
         }

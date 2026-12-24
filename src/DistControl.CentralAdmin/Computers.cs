@@ -44,8 +44,7 @@ namespace DistControl.CentralAdmin
             tools.Controls.AddRange(new Control[] { new Label { Text = "Поиск", AutoSize = true, Margin = new Padding(0, 7, 4, 0) },
                 clientSearch, directory, clientFilter, clear, refresh });
 
-            var card = new Panel { Dock = DockStyle.Top, Height = 105, Padding = new Padding(10, 7, 10, 5),
-                BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.White };
+            var card = new ConsoleAppearance.Card { Dock = DockStyle.Top, Height = 113, Padding = new Padding(12, 10, 12, 7) };
             clientIdentity.Font = new Font(Font.FontFamily, 12F, FontStyle.Bold);
             clientIdentity.ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Ink;
             clientDetail.ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Muted;
