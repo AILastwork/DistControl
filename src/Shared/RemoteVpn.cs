@@ -41,8 +41,9 @@ namespace DistControl.Shared
                     length += read;
                 if (length == 0 || length == payload.Length) return 87;
 
-                using (var pipe = new NamedPipeClientStream(computer, PipeName(sid), PipeDirection.InOut,
-                    PipeOptions.Asynchronous, TokenImpersonationLevel.Identification))
+                using (var pipe = new NamedPipeClientStream(computer, PipeName(sid),
+                    PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, PipeOptions.Asynchronous,
+                    TokenImpersonationLevel.Identification, HandleInheritability.None))
                 {
                     pipe.Connect(5000);
                     using (var deadline = new Timer(delegate { pipe.Dispose(); }, null, 16000, Timeout.Infinite))

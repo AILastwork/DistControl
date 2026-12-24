@@ -91,11 +91,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\Build-MsiPac
 
 Результат появится в `dist`:
 
-- `DistControl-Client-0.8.20.msi`;
-- `DistControl-Client-0.8.20.msi.sha256`.
+- `DistControl-Client-0.9.7.msi`;
+- `DistControl-Client-0.9.7.msi.sha256`.
 
-WiX Toolset загружается автоматически в `build\tools` и не устанавливается в
-Windows. Для сборки без повторной компиляции приложения добавьте `-SkipBuild`.
+Установленный WiX Toolset 3.14.1 используется, если доступен через `WIX`.
+В остальных случаях WiX загружается автоматически в `build\tools`.
+Для сборки без повторной компиляции приложения добавьте `-SkipBuild`.
 
 ## Комплект для доменной GPO
 
