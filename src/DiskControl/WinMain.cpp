@@ -9,7 +9,6 @@
 
 #include <exception>
 #include <filesystem>
-#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -336,7 +335,14 @@ int runApplication(HINSTANCE instance, int showCommand) {
 
     MainWindow window;
     if (!options.computerName.empty()) {
-        window.setPolicyEditContext(options.computerName, options.targetUser);
+        std::wstring profileError;
+        if (!window.setPolicyEditContext(options.computerName, options.targetUser, profileError)) {
+            const std::wstring message = L"Не удалось открыть профиль на " + options.computerName +
+                L".\n\n" + profileError;
+            const std::wstring logPath = appendStartupLog(message);
+            showFatalError(message, logPath);
+            return 1;
+        }
     }
 #ifdef DISKCONTROL_ADMIN
     if (options.addVpn) return window.createVpnForBoundProfile();

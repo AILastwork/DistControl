@@ -286,7 +286,7 @@ namespace DistControl.CentralAdmin
         private readonly string settingsPath;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
         private readonly TextBox serverText = new TextBox { Text = new AdminSettings().ServerUrl, AccessibleName = "Адрес сервера" };
-        private readonly Button connectButton = new Button();
+        private readonly Button connectButton = new ConsoleAppearance.PrimaryButton();
         private readonly DataGridView clientsGrid = NewGrid();
         private readonly DataGridView enrollmentsGrid = NewGrid();
         private readonly DataGridView updateClientsGrid = NewGrid();
@@ -377,7 +377,6 @@ namespace DistControl.CentralAdmin
             serverText.TextChanged += delegate { UpdateConnectionStatus(); };
             connection.Controls.Add(serverText, 1, 0);
             connectButton.Text = "Подключиться";
-            StylePrimary(connectButton);
             connectButton.Dock = DockStyle.Fill;
             connectButton.Click += async delegate { await ConnectAsync(); };
             connection.Controls.Add(connectButton, 2, 0);
@@ -1329,13 +1328,21 @@ namespace DistControl.CentralAdmin
             SetBusy(true, "Открываем профили пользователей компьютера " + client.MachineName + "…");
             try
             {
-                Process process = ProfilePicker.StartEditor(client.MachineName, client.ProfileSid, false);
-                SetBusy(true, "Открыт компьютер " + client.MachineName +
-                    ". Изменения сохраняются непосредственно в профиле выбранного пользователя…");
+                string sid = await Task.Run(() => ProfilePicker.ResolveEditorSid(client.ProfileSid, client.UserName,
+                    account => (System.Security.Principal.SecurityIdentifier)new System.Security.Principal.NTAccount(account)
+                        .Translate(typeof(System.Security.Principal.SecurityIdentifier))));
+                if (IsDisposed) return;
+                Process process = ProfilePicker.StartEditor(client.MachineName, sid, false);
+                SetBusy(true, "Редактор запущен для " + client.MachineName + " · " + client.UserName + "…");
                 using (process)
                 {
                     await Task.Run(delegate { process.WaitForExit(); });
-                    if (process.ExitCode != 0) throw new InvalidOperationException("Редактор не подтвердил профиль.");
+                    if (process.ExitCode != 0)
+                    {
+                        SetOperationResult("Редактор не открыл профиль " + client.MachineName +
+                            ". Причина указана в окне DistControl Admin.", true);
+                        return;
+                    }
                 }
                 await RefreshClientsAsync();
                 SetOperationResult("Редактирование " + client.MachineName +
@@ -1552,6 +1559,13 @@ namespace DistControl.CentralAdmin
         {
             ClientSummary client = SelectedClient();
             if (client == null) return;
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+            if (String.IsNullOrWhiteSpace(client.ProfileSid))
+            {
+                ShowPolicyHistoryNotice(client, "В регистрации этого агента нет SID профиля. " +
+                    "Серверные копии появятся после регистрации агента с SID и синхронизации доступов.");
+                return;
+            }
             string route = "/api/v1/admin/clients/" + client.Id;
             string path, imported, revision = "";
             var source = api;
@@ -1561,7 +1575,11 @@ namespace DistControl.CentralAdmin
                 if (history)
                 {
                     var versions = await Task.Run(() => source.Json<List<PolicyVersion>>("GET",route+"/policy-history",null));
-                    if (versions.Count == 0) throw new InvalidOperationException("Агент ещё не передал копию доступов.");
+                    if (versions == null || versions.Count == 0)
+                    {
+                        ShowPolicyHistoryNotice(client, "Сервер пока не получил резервную копию доступов от этого агента.");
+                        return;
+                    }
                     using (var form = new Form { Text = client.UserName + " · " + client.MachineName,
                         Width=560, Height=380, StartPosition=FormStartPosition.CenterParent })
                     {
@@ -1636,6 +1654,13 @@ namespace DistControl.CentralAdmin
             }
             catch (Exception error) { ShowError(error); }
             finally { SetBusy(false, null); }
+        }
+
+        private void ShowPolicyHistoryNotice(ClientSummary client, string description)
+        {
+            SetOperationResult(description);
+            MessageBox.Show(this, client.MachineName + " · " + client.UserName + "\r\n\r\n" + description,
+                "История доступов", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         private async Task RefreshLogsAsync(bool selectedComputer = false)
@@ -2102,7 +2127,7 @@ namespace DistControl.CentralAdmin
             if ((column == "Ошибка" && !String.IsNullOrWhiteSpace(text)) ||
                 ((column == "Состояние" || column == "Этап" || column == "Remaining") &&
                     (text.IndexOf("ошиб", StringComparison.OrdinalIgnoreCase) >= 0 || text == "Отклонена")))
-                e.CellStyle.ForeColor = Color.FromArgb(153, 43, 36);
+                e.CellStyle.ForeColor = ConsoleAppearance.ErrorInk;
             else if ((column == "Состояние" && (text == "Не в сети" || text == "Ожидает решения")) ||
                 (column == "Связь" && text == "Нет") || (column == "Remaining" && text == "Нет связи"))
                 e.CellStyle.ForeColor = Color.FromArgb(131, 76, 19);

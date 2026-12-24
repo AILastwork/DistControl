@@ -61,7 +61,9 @@ function Enter-ClientLifecycleLock {
         $false, 'Global\DistControl.ClientLifecycle', [ref]$created, $security)
     try { $acquired = $script:ClientLifecycleMutex.WaitOne(120000) }
     catch [System.Threading.AbandonedMutexException] { $acquired = $true }
-    if (-not $acquired) { throw 'Another DistControl installation or removal is still running. Retry when it finishes.' }
+    if (-not $acquired) {
+        throw 'DC-BUSY: Another DistControl installation or removal is still running. The client installer waited 120 seconds for the shared lifecycle lock.'
+    }
     $script:ClientLifecycleLockAcquired = $true
 }
 

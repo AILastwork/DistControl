@@ -11,8 +11,10 @@ namespace DistControl.CentralAdmin
         internal static readonly Color Paper = Color.FromArgb(255, 253, 249);
         internal static readonly Color Ink = Color.FromArgb(43, 36, 31);
         internal static readonly Color Muted = Color.FromArgb(109, 96, 83);
-        internal static readonly Color Accent = Color.FromArgb(155, 75, 48);
-        internal static readonly Color AccentHover = Color.FromArgb(130, 60, 37);
+        internal static readonly Color Accent = Color.FromArgb(127, 82, 60);
+        internal static readonly Color PrimaryBorder = Color.FromArgb(191, 158, 136);
+        internal static readonly Color PrimaryHover = Color.FromArgb(239, 219, 205);
+        internal static readonly Color ErrorInk = Color.FromArgb(120, 69, 53);
         internal static readonly Color AccentTint = Color.FromArgb(246, 230, 218);
         internal static readonly Color Rule = Color.FromArgb(225, 215, 202);
         internal static readonly Color Hover = Color.FromArgb(239, 232, 223);
@@ -20,7 +22,7 @@ namespace DistControl.CentralAdmin
         internal static readonly Color Alternate = Color.FromArgb(250, 247, 242);
         internal static readonly Color Positive = Color.FromArgb(38, 106, 89);
         internal static readonly Color PositiveTint = Color.FromArgb(233, 244, 237);
-        internal static readonly Color NegativeTint = Color.FromArgb(251, 233, 228);
+        internal static readonly Color NegativeTint = Color.FromArgb(248, 236, 229);
 
         internal static bool Enabled { get { return !SystemInformation.HighContrast; } }
 
@@ -177,17 +179,31 @@ namespace DistControl.CentralAdmin
             }
         }
 
-        internal static void Primary(Button button)
+        internal sealed class PrimaryButton : Button
         {
-            button.Height = Math.Max(29, button.Height);
-            if (!Enabled) return;
-            button.FlatStyle = FlatStyle.Flat;
-            button.FlatAppearance.BorderSize = 0;
-            button.FlatAppearance.MouseOverBackColor = AccentHover;
-            button.FlatAppearance.MouseDownBackColor = AccentHover;
-            button.UseVisualStyleBackColor = false;
-            button.BackColor = Accent;
-            button.ForeColor = Color.White;
+            internal PrimaryButton()
+            {
+                Height = 29;
+                if (!ConsoleAppearance.Enabled) return;
+                FlatStyle = FlatStyle.Flat;
+                FlatAppearance.MouseOverBackColor = PrimaryHover;
+                FlatAppearance.MouseDownBackColor = Hover;
+                UseVisualStyleBackColor = false;
+                ApplyState();
+            }
+
+            protected override void OnEnabledChanged(EventArgs e)
+            {
+                base.OnEnabledChanged(e);
+                if (ConsoleAppearance.Enabled) ApplyState();
+            }
+
+            private void ApplyState()
+            {
+                FlatAppearance.BorderColor = Enabled ? PrimaryBorder : Rule;
+                BackColor = Enabled ? AccentTint : Header;
+                ForeColor = Enabled ? Ink : Muted;
+            }
         }
 
         internal static void Apply(Control control)
@@ -219,7 +235,7 @@ namespace DistControl.CentralAdmin
                 control.BackColor = Paper;
                 control.ForeColor = Ink;
             }
-            else if (button != null && button.BackColor != Accent &&
+            else if (button != null && !(button is PrimaryButton) &&
                 !(button is MetricButton) && !(button is NavigationButton))
             {
                 button.FlatStyle = FlatStyle.Flat;

@@ -20,6 +20,11 @@ try {
     try { $resolve.Invoke($null,@()) }
     catch { $rejected = $_.Exception.GetBaseException().Message.Contains('DISTCONTROLTARGETUSERSID') }
     if (!$rejected) { throw 'MSI without an explicit SID did not fail safely.' }
+    $diagnose = $stub.GetType('SetupBootstrapper').GetMethod('GuessInstallFailureCause', [Reflection.BindingFlags]'Static,NonPublic')
+    foreach ($busyMessage in @('DC-BUSY: lifecycle timeout', 'Another DistControl installation or removal is still running')) {
+        $cause = [string]$diagnose.Invoke($null, @($busyMessage))
+        if (!$cause.Contains('блокировку') -or !$cause.Contains('GPO')) { throw 'Setup did not explain a concurrent client operation.' }
+    }
     $text = [IO.File]::ReadAllText($setup)
     if ($text -match 'PromptServiceCredentials|credentials\.Password|CredentialCheck\.' -or
         !$text.Contains('agent.Checked ? PromptManagedSystemServiceSettings() : PromptInteractiveTestSettings()') -or

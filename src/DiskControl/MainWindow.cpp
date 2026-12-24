@@ -1930,27 +1930,82 @@ HIMAGELIST createTreeImageList() {
 }
 }
 
-void MainWindow::setPolicyEditContext(std::wstring computerName, std::wstring userName) {
-    // A central edit is bound before any controls or asynchronous reads start.
-    // Folder enumeration without HKLM ProfileList is not proof of ownership.
-    const auto profiles = profileUsersForComputer(computerName);
-    const auto account = accountNameForSid(computerName, userName);
-    for (const auto& profile : profiles) {
-        if (!account.empty() && profile.sid == userName &&
-            lowerCopy(profile.accountName) == lowerCopy(account)) {
-            profileUsers_.push_back(profile);
+bool MainWindow::setPolicyEditContext(std::wstring computerName, const std::wstring& profileSid, std::wstring& errorText) {
+    PSID sid = nullptr;
+    if (!ConvertStringSidToSidW(profileSid.c_str(), &sid)) {
+        errorText = L"Не указан корректный SID профиля.";
+        return false;
+    }
+    LocalFree(sid);
+
+    HKEY remote = nullptr;
+    const bool local = isLocalComputerName(computerName);
+    if (!local) {
+        const std::wstring host = L"\\\\" + trim(computerName);
+        const LONG error = RegConnectRegistryW(host.c_str(), HKEY_LOCAL_MACHINE, &remote);
+        if (error != ERROR_SUCCESS) {
+            errorText = L"Не удалось прочитать реестр " + computerName +
+                L". Проверьте доступ к службе «Удалённый реестр» и административные права.\n\n" + win32ErrorText(error);
+            return false;
         }
     }
-    if (profileUsers_.size() != 1 ||
-        GetFileAttributesW(profileUsers_.front().policyPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        throw std::runtime_error("Cannot verify the selected Windows profile SID and allow.json.");
+
+    // Resolve exactly the verified SID. Directory enumeration cannot establish ownership.
+    const std::wstring key = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + profileSid;
+    wchar_t path[32768]{};
+    DWORD pathBytes = sizeof(path);
+    const HKEY machine = local ? HKEY_LOCAL_MACHINE : remote;
+    const LONG result = RegGetValueW(machine, key.c_str(), L"ProfileImagePath",
+        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, path, &pathBytes);
+
+    const std::wstring systemDrive = L"%SystemDrive%";
+    wchar_t systemRoot[MAX_PATH]{};
+    if (!local && result == ERROR_SUCCESS && lowerCopy(path).find(lowerCopy(systemDrive + L"\\")) == 0) {
+        DWORD size = sizeof(systemRoot);
+        RegGetValueW(machine, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"SystemRoot",
+            RRF_RT_REG_SZ, nullptr, systemRoot, &size);
     }
-    const auto& target = profileUsers_.front();
+    if (remote) RegCloseKey(remote);
+    if (result != ERROR_SUCCESS || path[0] == L'\0') {
+        errorText = L"На " + computerName + L" не удалось найти профиль по SID " + profileSid + L".";
+        if (result != ERROR_SUCCESS) errorText += L"\n\n" + win32ErrorText(result);
+        return false;
+    }
+
+    std::wstring registeredPath = local ? expandLocalProfilePath(path) : path;
+    if (!local && systemRoot[0] != L'\0' && systemRoot[1] == L':' && systemRoot[2] == L'\\') {
+        registeredPath.replace(0, systemDrive.size(), systemRoot, 2);
+    }
+    if (registeredPath.size() < 3 || registeredPath[1] != L':' || registeredPath[2] != L'\\') {
+        errorText = L"Не удалось подтвердить полный путь к профилю Windows на " + computerName + L".\n\n" + std::wstring(path);
+        return false;
+    }
+
+    std::wstring account = accountNameForSid(L"", profileSid);
+    if (account.empty() && !local) account = accountNameForSid(computerName, profileSid);
+    if (account.empty() || isSystemProfileName(profileFolderName(registeredPath))) {
+        errorText = L"Windows не подтвердила учётную запись выбранного профиля.";
+        return false;
+    }
+
+    auto target = makeProfileEntry(computerName, account, profileSid, registeredPath);
+    const DWORD attributes = GetFileAttributesW(target.policyPath.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
+        errorText = humanPathError(target.policyPath, GetLastError());
+        return false;
+    }
+    if (attributes & FILE_ATTRIBUTE_DIRECTORY) {
+        errorText = L"Файл allow.json отсутствует по пути " + target.policyPath + L".";
+        return false;
+    }
+
     PolicyManager verified(target.policyPath);
     PolicyManager::bindEditorProfile(verified.configPath(), target.sid, account);
+    profileUsers_.push_back(std::move(target));
     externalPolicyEdit_ = true;
     externalComputerName_ = std::move(computerName);
-    externalUserName_ = account;
+    externalUserName_ = std::move(account);
+    return true;
 }
 
 int MainWindow::createVpnForBoundProfile() {

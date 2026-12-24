@@ -14,7 +14,7 @@ namespace DistControl.CentralAdmin
         private readonly Label clientIdentity = new Label { Dock = DockStyle.Top, Height = 27, AutoEllipsis = true, AccessibleName = "Выбранный профиль" };
         private readonly Label clientDetail = new Label { Dock = DockStyle.Top, Height = 23, AutoEllipsis = true };
         private readonly ToolTip clientContextHint = new ToolTip();
-        private readonly Button editClient = new Button { Text = "Изменить доступы и VPN", AutoSize = true };
+        private readonly Button editClient = new ConsoleAppearance.PrimaryButton { Text = "Изменить доступы и VPN", AutoSize = true };
         private readonly Button clientHistory = new Button { Text = "История доступов", AutoSize = true };
         private readonly Button clientDiagnostics = new Button { Text = "Диагностика связи", AutoSize = true };
         private readonly Button clientMore = new Button { Text = "Ещё ▾", AutoSize = true, AccessibleName = "Другие действия с профилем" };
@@ -51,7 +51,6 @@ namespace DistControl.CentralAdmin
             card.Controls.Add(clientDetail);
             card.Controls.Add(clientIdentity);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 37, WrapContents = false };
-            StylePrimary(editClient);
             editClient.Click += async delegate { await EditPolicyAsync(); };
             clientHistory.Click += async delegate { await ImportPolicyAsync(true); };
             clientDiagnostics.Click += delegate
@@ -107,11 +106,13 @@ namespace DistControl.CentralAdmin
             var client = CurrentClientProfile();
             clientIdentity.Text = client == null ? "Выберите профиль компьютера" : client.MachineName + "  ·  " + client.UserName;
             clientContextHint.SetToolTip(clientIdentity, client == null ? "" : clientIdentity.Text + "\r\n" + client.ProfileSid);
+            string policy = client == null ? "" : String.IsNullOrWhiteSpace(client.ProfileSid) ? "SID в регистрации отсутствует" :
+                "Политика " + (client.PolicyRevision == client.AppliedPolicyRevision ? "применена" : "ожидает применения");
             clientDetail.Text = client == null ? "Поиск по ПК или логину. Для ФИО используйте поиск в АД." :
                 (client.Online ? "В сети" : "Нет связи") + "   ·   Последняя связь " + LocalTime(client.LastSeenUtc) +
-                "   ·   Политика " + (client.PolicyRevision == client.AppliedPolicyRevision ? "применена" : "ожидает применения");
-            editClient.Enabled = client != null && !String.IsNullOrWhiteSpace(client.ProfileSid) && connectButton.Enabled;
-            clientHistory.Enabled = client != null && api != null && !String.IsNullOrWhiteSpace(client.ProfileSid) && connectButton.Enabled;
+                "   ·   " + policy;
+            editClient.Enabled = client != null && connectButton.Enabled;
+            clientHistory.Enabled = client != null && api != null && connectButton.Enabled;
             clientDiagnostics.Enabled = client != null && connectButton.Enabled;
             clientMore.Enabled = client != null && api != null && connectButton.Enabled;
         }

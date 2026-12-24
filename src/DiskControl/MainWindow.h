@@ -24,7 +24,7 @@ struct UserProfileEntry {
 class MainWindow {
 public:
     int createVpnForBoundProfile();
-    void setPolicyEditContext(std::wstring computerName, std::wstring userName);
+    bool setPolicyEditContext(std::wstring computerName, const std::wstring& profileSid, std::wstring& errorText);
     bool create(HINSTANCE instance, int showCommand);
 
 private:

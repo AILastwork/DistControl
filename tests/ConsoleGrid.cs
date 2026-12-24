@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Principal;
 using System.Windows.Forms;
 using DistControl.CentralAdmin;
 
@@ -168,6 +170,60 @@ internal static class ConsoleGrid
         }
     }
 
+    private static void TestLegacyProfileActions(string path)
+    {
+        const string userSid = "S-1-5-21-10-20-30-1002";
+        var picker = typeof(ClientSummary).Assembly.GetType("DistControl.CentralAdmin.ProfilePicker", true);
+        var resolve = picker.GetMethod("ResolveEditorSid", BindingFlags.Static | BindingFlags.NonPublic);
+        int calls = 0;
+        Func<string, SecurityIdentifier> lookup = account =>
+        {
+            if (account != @"LAB\legacy") throw new Exception("Only the explicitly selected account can be resolved.");
+            calls++;
+            return new SecurityIdentifier(userSid);
+        };
+        if ((string)resolve.Invoke(null, new object[] { userSid, @"LAB\legacy", lookup }) != userSid || calls != 0 ||
+            (string)resolve.Invoke(null, new object[] { "", @"LAB\legacy", lookup }) != userSid || calls != 1)
+            throw new Exception("Registered SIDs must win. A legacy profile requires resolution of the selected domain account.");
+        foreach (object[] input in new[] {
+            new object[] { "", "legacy", lookup },
+            new object[] { "invalid", @"LAB\legacy", lookup }
+        })
+        {
+            bool refused = false;
+            try { resolve.Invoke(null, input); }
+            catch (TargetInvocationException error) { refused = error.GetBaseException() is InvalidDataException; }
+            if (!refused || calls != 1)
+                throw new Exception("An unqualified account or invalid stored SID must never be guessed.");
+        }
+
+        using (var form = (Form)Activator.CreateInstance(Window))
+        {
+            Window.GetField("settingsPath", Instance).SetValue(form, path);
+            var apiField = Window.GetField("api", Instance);
+            apiField.SetValue(form, Activator.CreateInstance(apiField.FieldType, true));
+            var clients = (List<ClientSummary>)Window.GetField("clients", Instance).GetValue(form);
+            var grid = (DataGridView)Window.GetField("clientsGrid", Instance).GetValue(form);
+            grid.BindingContext = new BindingContext();
+            clients.Add(new ClientSummary { Id = "legacy", MachineName = "PC1", UserName = @"LAB\legacy" });
+            ShowSection(form, "Computers");
+            form.Show();
+            Application.DoEvents();
+            Invoke(form, "BindClientsGrid");
+            Window.GetMethod("SelectClientRow", Instance).Invoke(form, new object[] { "legacy" });
+            var edit = (Button)Window.GetField("editClient", Instance).GetValue(form);
+            var history = (Button)Window.GetField("clientHistory", Instance).GetValue(form);
+            if (!edit.Enabled || !history.Enabled)
+                throw new Exception("An older agent must get usable actions and an explanation, even without a registered SID.");
+            if (!SystemInformation.HighContrast &&
+                (edit.BackColor.GetBrightness() < 0.8f || edit.ForeColor.GetBrightness() > 0.3f))
+                throw new Exception("The primary action must be readable with dark text on a light background.");
+            edit.Enabled = false;
+            if (!SystemInformation.HighContrast && edit.BackColor.GetBrightness() < 0.8f)
+                throw new Exception("Disabled actions must keep a light background.");
+        }
+    }
+
     [STAThread]
     public static void Main()
     {
@@ -180,6 +236,7 @@ internal static class ConsoleGrid
             TestLayout(settings, true);
             TestCheckedProfiles(settings);
             TestWorkspace(settings);
+            TestLegacyProfileActions(settings);
             string book = Path.Combine(root, "history.xlsx");
             Window.GetMethod("WriteWorkbook", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
                 new object[] { book, new List<string[]> { new[] { "=1+1", "Тест & <данные>" } } });

@@ -196,9 +196,5 @@ namespace DistControl.CentralAdmin
                 .Where(group => !group.Any(c => c.Online)).Select(group => group.Key), StringComparer.OrdinalIgnoreCase);
         }
 
-        private static void StylePrimary(Button button)
-        {
-            ConsoleAppearance.Primary(button);
-        }
     }
 }

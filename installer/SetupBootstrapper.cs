@@ -1634,6 +1634,10 @@ internal static class SetupBootstrapper
     private static string GuessInstallFailureCause(string output)
     {
         string text = output ?? string.Empty;
+        if (ContainsText(text, "DC-BUSY:") ||
+            ContainsText(text, "Another DistControl installation or removal is still running"))
+            return "другая операция DistControl удерживает блокировку на этом ПК. " +
+                "Дождитесь завершения установки, обновления или удаления, включая запуск через GPO. Затем повторите установку одним пакетом.";
         if (ContainsText(text, "DC-PROFILE:"))
             return "DC-PROFILE: существующая служба dkclient использует другую учётную запись. Согласуйте переход на LocalSystem с администратором.";
         if (ContainsText(text, "Run this installer from an elevated Administrator") ||

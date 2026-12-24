@@ -83,6 +83,33 @@ namespace DistControl.CentralAdmin
             return process;
         }
 
+        internal static string ResolveEditorSid(string registeredSid, string accountName, Func<string, SecurityIdentifier> resolveAccount)
+        {
+            SecurityIdentifier owner;
+            if (!String.IsNullOrWhiteSpace(registeredSid))
+            {
+                try { owner = new SecurityIdentifier(registeredSid); }
+                catch (ArgumentException) { throw new InvalidDataException("В регистрации записан некорректный SID профиля."); }
+            }
+            else
+            {
+                string account = (accountName ?? "").Trim();
+                int separator = account.IndexOf('\\');
+                if (separator <= 0 || separator == account.Length - 1 || separator != account.LastIndexOf('\\') ||
+                    account[0] == '.' || account.Any(Char.IsControl))
+                    throw new InvalidDataException("В регистрации нет SID. Выберите точную учётную запись через «Найти в АД».");
+                try { owner = resolveAccount(account); }
+                catch (IdentityNotMappedException)
+                {
+                    throw new InvalidOperationException("Windows не смогла подтвердить учётную запись «" + account +
+                        "». Проверьте связь с доменом или выберите пользователя через «Найти в АД».");
+                }
+            }
+            if (owner == null || !owner.IsAccountSid())
+                throw new InvalidDataException("Не удалось подтвердить SID пользовательского профиля.");
+            return owner.Value;
+        }
+
         internal static string EditorArguments(string machine, string sid, bool addVpn)
         {
             var owner = new SecurityIdentifier(sid);
