@@ -285,7 +285,7 @@ namespace DistControl.CentralAdmin
     {
         private readonly string settingsPath;
         private readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
-        private readonly TextBox serverText = new TextBox();
+        private readonly TextBox serverText = new TextBox { Text = new AdminSettings().ServerUrl, AccessibleName = "Адрес сервера" };
         private readonly Button connectButton = new Button();
         private readonly DataGridView clientsGrid = NewGrid();
         private readonly DataGridView enrollmentsGrid = NewGrid();
@@ -357,8 +357,8 @@ namespace DistControl.CentralAdmin
             root.Dock = DockStyle.Fill;
             root.RowCount = 4;
             root.ColumnCount = 1;
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             Controls.Add(root);
@@ -366,27 +366,20 @@ namespace DistControl.CentralAdmin
             TableLayoutPanel connection = new TableLayoutPanel();
             connection.Dock = DockStyle.Fill;
             connection.Padding = new Padding(8, 7, 8, 5);
-            connection.ColumnCount = 5;
+            connection.ColumnCount = 4;
             connection.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            connection.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 70));
-            connection.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            connection.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
-            connection.Controls.Add(new Label { Text = "Сервер:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
+            connection.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            connection.Controls.Add(new Label { Text = "Сервер", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
             serverText.Dock = DockStyle.Fill;
             serverText.TextChanged += delegate { UpdateConnectionStatus(); };
             connection.Controls.Add(serverText, 1, 0);
-            connection.Controls.Add(new Label
-            {
-                Text = "Windows: " + ActorName(),
-                AutoSize = true,
-                Anchor = AnchorStyles.Left
-            }, 2, 0);
             connectButton.Text = "Подключиться";
             connectButton.Dock = DockStyle.Fill;
             connectButton.Click += async delegate { await ConnectAsync(); };
-            connection.Controls.Add(connectButton, 3, 0);
-            connection.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            connection.Controls.Add(connectionStatus, 4, 0);
+            connection.Controls.Add(connectButton, 2, 0);
+            connection.Controls.Add(connectionStatus, 3, 0);
             root.Controls.Add(connection, 0, 0);
 
             operationPanel.Dock = DockStyle.Fill;
@@ -399,6 +392,7 @@ namespace DistControl.CentralAdmin
             operationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
             operationLabel.Dock = DockStyle.Fill;
             operationLabel.TextAlign = ContentAlignment.MiddleLeft;
+            operationLabel.AutoEllipsis = true;
             operationLabel.Text = "Готово к работе";
             operationLabel.Font = new Font(operationLabel.Font, FontStyle.Bold);
             operationProgress.Dock = DockStyle.Fill;
@@ -415,6 +409,7 @@ namespace DistControl.CentralAdmin
             statusLabel.Spring = true;
             statusLabel.TextAlign = ContentAlignment.MiddleLeft;
             statusLabel.AutoToolTip = true;
+            statusLabel.Text = "Windows  ·  " + ActorName();
             statusStrip.Items.Add(statusLabel);
             statusStrip.Items.Add(new ToolStripStatusLabel(DistControl.VersionFooter.Text));
             statusStrip.Dock = DockStyle.Fill;
@@ -476,7 +471,9 @@ namespace DistControl.CentralAdmin
             ToolStripButton refresh = new ToolStripButton("Обновить");
             ToolStripButton approve = new ToolStripButton("Разрешить выбранные");
             ToolStripButton reject = new ToolStripButton("Отклонить выбранные");
-            ToolStripButton clear = new ToolStripButton("Очистить список");
+            var more = new ToolStripDropDownButton("Ещё");
+            var clear = new ToolStripMenuItem("Очистить список…");
+            more.DropDownItems.Add(clear);
             refresh.Click += async delegate { await RefreshEnrollmentsWithFeedbackAsync(); };
             approve.Click += async delegate { await DecideEnrollmentsAsync(true); };
             reject.Click += async delegate { await DecideEnrollmentsAsync(false); };
@@ -486,7 +483,7 @@ namespace DistControl.CentralAdmin
             tools.Items.Add(approve);
             tools.Items.Add(reject);
             tools.Items.Add(new ToolStripSeparator());
-            tools.Items.Add(clear);
+            tools.Items.Add(more);
             AddMarks(enrollmentsGrid, checkedRequests);
             page.Controls.Add(enrollmentsGrid);
             page.Controls.Add(tools);
@@ -743,8 +740,8 @@ namespace DistControl.CentralAdmin
                 {
                     Компьютер = c.MachineName, Профиль = c.UserName, Связь = c.Online ? "Есть" : "Нет",
                     Последняя_связь = LocalTime(c.LastSeenUtc), Клиент = c.AppVersion, Агент = c.AgentVersion,
-                    Таймер_мин = c.TimerMinutes, Источник = c.InheritedTimer ? "Общий" : "Профиль",
-                    Ревизия = c.PolicyRevision, Применена = c.AppliedPolicyRevision == c.PolicyRevision ? "Да" : "Нет",
+                    Таймер = c.TimerMinutes + " мин · " + (c.InheritedTimer ? "общий" : "профиль"),
+                    Политика = c.AppliedPolicyRevision == c.PolicyRevision ? "Применена" : "Ожидает применения",
                     Ошибка = c.LastError
                 }).ToList();
             FormatGrid(overviewGrid, "overview");
@@ -2109,6 +2106,7 @@ namespace DistControl.CentralAdmin
                     column.SortMode = DataGridViewColumnSortMode.NotSortable;
                     continue;
                 }
+                column.HeaderText = column.HeaderText.Replace('_', ' ');
                 column.SortMode = DataGridViewColumnSortMode.Automatic;
                 column.Resizable = DataGridViewTriState.True;
                 column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
@@ -2123,7 +2121,8 @@ namespace DistControl.CentralAdmin
                     if (!column.Visible) continue;
                     if (column.Name == MarkColumn) { column.Width = 42; continue; }
                     int minimum = column.Name == "Токен" || column.Name == "Пользователь" ||
-                        column.Name == "Профиль" || column.Name == "Сотрудник" ? 155 : 78;
+                        column.Name == "Профиль" || column.Name == "Сотрудник" || column.Name == "Учётная_запись" ? 160 :
+                        column.Name == "Последняя_связь" || column.Name == "Политика" ? 147 : 78;
                     column.Width = Math.Max(minimum, Math.Min(420, column.Width));
                 }
                 return;
@@ -2207,6 +2206,7 @@ namespace DistControl.CentralAdmin
             operationPanel.BackColor = SystemInformation.HighContrast ? SystemColors.Control :
                 error ? Color.FromArgb(251, 233, 232) : Color.FromArgb(234, 241, 245);
             operationLabel.Text = text;
+            clientContextHint.SetToolTip(operationLabel, text);
         }
 
         private void RequireApi()

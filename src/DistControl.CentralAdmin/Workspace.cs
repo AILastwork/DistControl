@@ -134,7 +134,7 @@ namespace DistControl.CentralAdmin
                 editingAddress ? "Активен прежний адрес" : "Подключено";
             connectionStatus.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : api == null ? Muted : Accent;
             connectionStatus.AccessibleDescription = api == null ? "" : api.ServerUrl;
-            statusLabel.Text = api == null ? "Сервер не подключён" : "Текущее соединение  ·  " + api.ServerUrl;
+            clientContextHint.SetToolTip(connectionStatus, connectionStatus.AccessibleDescription);
         }
 
         private static Button SummaryButton(string caption)
@@ -148,6 +148,7 @@ namespace DistControl.CentralAdmin
                 button.FlatAppearance.BorderColor = Color.FromArgb(217, 226, 234);
                 button.BackColor = Color.White;
                 button.ForeColor = Ink;
+                button.Font = new Font("Segoe UI", 10F, FontStyle.Bold);
             }
             return button;
         }

@@ -11,7 +11,7 @@ namespace DistControl.CentralAdmin
         private readonly TextBox clientSearch = new TextBox { Width = 250, AccessibleName = "Поиск компьютера или профиля" };
         private readonly ComboBox clientFilter = new ComboBox { Width = 145, DropDownStyle = ComboBoxStyle.DropDownList,
             AccessibleName = "Состояние компьютера" };
-        private readonly Label clientIdentity = new Label { Dock = DockStyle.Top, Height = 27, AutoEllipsis = true };
+        private readonly Label clientIdentity = new Label { Dock = DockStyle.Top, Height = 27, AutoEllipsis = true, AccessibleName = "Выбранный профиль" };
         private readonly Label clientDetail = new Label { Dock = DockStyle.Top, Height = 23, AutoEllipsis = true };
         private readonly ToolTip clientContextHint = new ToolTip();
         private readonly Button editClient = new Button { Text = "Изменить доступы и VPN", AutoSize = true };
