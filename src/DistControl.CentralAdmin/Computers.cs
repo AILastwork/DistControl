@@ -73,6 +73,8 @@ namespace DistControl.CentralAdmin
             actions.Controls.AddRange(new Control[] { editClient, clientHistory, clientDiagnostics, clientMore });
             card.Controls.Add(actions);
             clientsGrid.SelectionChanged += delegate { if (!bindingClientRows) UpdateClientCard(); };
+            // Windows sends SelectionChanged before updating CurrentRow.
+            clientsGrid.CurrentCellChanged += delegate { if (!bindingClientRows) UpdateClientCard(); };
             clientsGrid.CellDoubleClick += async delegate(object sender, DataGridViewCellEventArgs e)
             {
                 if (e.RowIndex >= 0 && editClient.Enabled) await EditPolicyAsync();
@@ -127,16 +129,20 @@ namespace DistControl.CentralAdmin
         {
             clientsGrid.CurrentCell = null;
             clientsGrid.ClearSelection();
-            if (String.IsNullOrEmpty(id) || !clientsGrid.Columns.Contains("Id")) return false;
-            foreach (DataGridViewRow row in clientsGrid.Rows)
+            if (!String.IsNullOrEmpty(id) && clientsGrid.Columns.Contains("Id"))
             {
-                if (!String.Equals(Convert.ToString(row.Cells["Id"].Value), id, StringComparison.Ordinal)) continue;
-                var cell = row.Cells.Cast<DataGridViewCell>().FirstOrDefault(candidate => candidate.Visible);
-                if (cell == null) return false;
-                clientsGrid.CurrentCell = cell;
-                row.Selected = true;
-                return true;
+                foreach (DataGridViewRow row in clientsGrid.Rows)
+                {
+                    if (!String.Equals(Convert.ToString(row.Cells["Id"].Value), id, StringComparison.Ordinal)) continue;
+                    var cell = row.Cells.Cast<DataGridViewCell>().FirstOrDefault(candidate => candidate.Visible);
+                    if (cell == null) break;
+                    clientsGrid.CurrentCell = cell;
+                    row.Selected = true;
+                    if (!bindingClientRows) UpdateClientCard();
+                    return true;
+                }
             }
+            if (!bindingClientRows) UpdateClientCard();
             return false;
         }
 
