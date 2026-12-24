@@ -4,6 +4,7 @@ param(
     [switch]$SkipBuild,
     [switch]$SkipSetupExe,
     [switch]$VersionedSetup,
+    [string]$SetupOutputPath,
     [string]$CertificateThumbprint,
     [string]$CertificatePath,
     [string]$CertificatePassword,
@@ -22,6 +23,9 @@ $SetupExePath = Join-Path $DistDir "DistControl-Setup.exe"
 if ($VersionedSetup) {
     $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $ReleaseDir 'DistControl.exe')).FileVersion
     $SetupExePath = Join-Path $DistDir "DistControl-Setup-$version.exe"
+}
+if (-not [string]::IsNullOrWhiteSpace($SetupOutputPath)) {
+    $SetupExePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SetupOutputPath)
 }
 $SetupStubPath = Join-Path $DistDir "DistControl-Setup.stub.exe"
 $SetupSourcePath = Join-Path $PSScriptRoot "SetupBootstrapper.cs"

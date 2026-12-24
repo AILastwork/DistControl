@@ -33,6 +33,18 @@ constexpr ULONGLONG kVpnDeviceRecoveryTimeoutMs = 60ULL * 1000ULL;
 constexpr DWORD kVpnDeviceRecoveryPollMs = 1000;
 constexpr int kVpnUseAttempts = 4;
 
+std::wstring currentConnectionLogin() {
+    const std::wstring account = PolicyManager::currentUserName();
+    const size_t separator = account.find_last_of(L'\\');
+    const std::wstring login = account.substr(separator == std::wstring::npos ? 0 : separator + 1);
+    if (login.empty() || std::any_of(login.begin(), login.end(), [](wchar_t ch) {
+        return ch < L' ' || ch == L'\x7f' || ch == L',';
+    })) {
+        throw std::runtime_error("Windows login cannot be sent to dkclient.");
+    }
+    return login;
+}
+
 std::wstring widenAscii(const char* text) {
     if (!text || *text == '\0') {
         return {};
@@ -61,6 +73,9 @@ bool containsTechnicalText(const char* text, const char* needle) {
 std::wstring humanErrorDescription(const char* error) {
     const std::wstring technical = widenAscii(error);
     std::wstring explanation;
+    if (containsTechnicalText(error, "Windows login cannot be sent to dkclient")) {
+        return L"Не удалось определить допустимый логин Windows для подключения токена";
+    }
     if (containsTechnicalText(error, "DEVICE MISMATCH: ")) {
         const std::wstring prefix = L"DEVICE MISMATCH: ";
         const size_t begin = technical.find(prefix) + prefix.size();
@@ -969,6 +984,7 @@ std::wstring DeviceAccessService::useDevice(
         if (!verifiedUsage.isFree) {
             throw std::runtime_error("The token is occupied by another user.");
         }
+        const std::wstring connectionLogin = currentConnectionLogin();
         AuditLogger::logDeviceAction(
             L"USE VERIFY",
             verified,
@@ -1077,7 +1093,9 @@ std::wstring DeviceAccessService::useDevice(
             const ULONGLONG commandStartedAt = GetTickCount64();
             useCommandSent = true;
             try {
-                response = ipc.issueCommand(L"USE," + verified.endpoint, kUseCommandTimeoutMs);
+                // dkclient accepts a login followed by a separator and an empty password.
+                response = ipc.issueCommand(L"USE," + verified.endpoint + L"," + connectionLogin + L"\\",
+                    kUseCommandTimeoutMs);
             }
             catch (const std::exception& error) {
                 // No answer does not mean the token was not connected; the

@@ -14,8 +14,8 @@ using System.Web.Script.Serialization;
 
 [assembly: AssemblyTitle("DistControl Central Agent")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.8.23.0")]
-[assembly: AssemblyFileVersion("0.8.23.0")]
+[assembly: AssemblyVersion("0.8.24.0")]
+[assembly: AssemblyFileVersion("0.8.24.0")]
 
 namespace DistControl.Agent
 {
@@ -536,13 +536,14 @@ namespace DistControl.Agent
             }).ToArray());
             string escapedManifest = manifestPath.Replace("'", "''");
             string script =
-                "$ErrorActionPreference='Stop';" +
+                "$ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false);try{" +
                 "$desired=@(" + desired + ");$manifest='" + escapedManifest + "';" +
                 "$old=@();if(Test-Path -LiteralPath $manifest){try{$old=@((Get-Content -LiteralPath $manifest -Raw|ConvertFrom-Json).routes)}catch{$old=@()}};" +
                 "foreach($r in $old){if($r.destination -and $desired -notcontains [string]$r.destination){& route.exe delete ([string]$r.destination) mask 255.255.255.255 ([string]$r.gateway) if ([string]$r.interfaceIndex)|Out-Null}};" +
                 "$physical=$null;if($desired.Count -gt 0){$physical=Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop|Where-Object{$_.NextHop -and $_.NextHop -ne '0.0.0.0'}|Sort-Object RouteMetric|Where-Object{$a=Get-NetAdapter -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue;$a -and $a.Status -eq 'Up' -and $a.HardwareInterface}|Select-Object -First 1;if(-not $physical){throw 'Не найден физический шлюз для маршрутов USB-серверов.'}};" +
                 "$managed=@();foreach($ip in $desired){$exists=@(Get-NetRoute -AddressFamily IPv4 -DestinationPrefix ($ip+'/32') -ErrorAction SilentlyContinue|Where-Object{$_.NextHop -eq $physical.NextHop -and $_.ifIndex -eq $physical.ifIndex});$was=@($old|Where-Object{$_.destination -eq $ip});if($exists.Count -eq 0){& route.exe -p add $ip mask 255.255.255.255 ([string]$physical.NextHop) metric 1 if ([string]$physical.ifIndex)|Out-Null;if($LASTEXITCODE -ne 0){throw ('Не удалось создать маршрут к '+$ip)}};if($exists.Count -eq 0 -or $was.Count -gt 0){$managed+=@{destination=$ip;gateway=[string]$physical.NextHop;interfaceIndex=[int]$physical.ifIndex}}};" +
-                "@{version=1;createdAt=(Get-Date).ToString('o');routes=$managed}|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $manifest -Encoding UTF8;";
+                "@{version=1;createdAt=(Get-Date).ToString('o');routes=$managed}|ConvertTo-Json -Depth 4|Set-Content -LiteralPath $manifest -Encoding UTF8;" +
+                "}catch{[Console]::Error.WriteLine($_.Exception.Message);exit 1}";
             string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
             ProcessStartInfo start = new ProcessStartInfo("powershell.exe",
                 "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encoded);
@@ -550,15 +551,28 @@ namespace DistControl.Agent
             start.CreateNoWindow = true;
             start.RedirectStandardOutput = true;
             start.RedirectStandardError = true;
+            start.StandardOutputEncoding = Encoding.UTF8;
+            start.StandardErrorEncoding = Encoding.UTF8;
+            RunRouteCommand(start, 30000);
+        }
+
+        private static void RunRouteCommand(ProcessStartInfo start, int timeoutMilliseconds)
+        {
             using (Process process = Process.Start(start))
             {
-                string output = process.StandardOutput.ReadToEnd();
-                string error = process.StandardError.ReadToEnd();
-                if (!process.WaitForExit(60000))
+                // Drain both pipes concurrently; never wait for EOF before the deadline.
+                var outputTask = process.StandardOutput.ReadToEndAsync();
+                var errorTask = process.StandardError.ReadToEndAsync();
+                var clock = Stopwatch.StartNew();
+                if (!process.WaitForExit(timeoutMilliseconds) ||
+                    !System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { outputTask, errorTask },
+                        Math.Max(0, timeoutMilliseconds - (int)clock.ElapsedMilliseconds)))
                 {
                     try { process.Kill(); } catch { }
-                    throw new System.TimeoutException("Настройка маршрутов USB-серверов не завершилась за 60 секунд.");
+                    throw new System.TimeoutException("Настройка маршрутов USB-серверов превысила допустимое время. Агент продолжит связь с сервером и повторит настройку.");
                 }
+                string output = outputTask.Result;
+                string error = errorTask.Result;
                 if (process.ExitCode != 0)
                     throw new InvalidOperationException(String.IsNullOrWhiteSpace(error) ? output : error);
             }

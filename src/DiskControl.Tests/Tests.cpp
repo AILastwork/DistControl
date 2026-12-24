@@ -25,6 +25,8 @@
 #include <vector>
 
 namespace {
+std::string expectedUseCommand(const std::string& endpoint);
+
 void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
@@ -69,6 +71,18 @@ std::string narrowAscii(const std::wstring& value) {
         result.push_back(static_cast<char>(ch));
     }
     return result;
+}
+
+std::string expectedUseCommand(const std::string& endpoint) {
+    const auto user = PolicyManager::currentUserName();
+    const auto login = user.substr(user.find_last_of(L'\\') + 1);
+    const int length = WideCharToMultiByte(CP_UTF8, 0, login.data(), static_cast<int>(login.size()),
+        nullptr, 0, nullptr, nullptr);
+    require(length > 0, "Expected a Windows login for the USE test.");
+    std::string utf8(length, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, login.data(), static_cast<int>(login.size()),
+        utf8.data(), length, nullptr, nullptr);
+    return "USE," + endpoint + "," + utf8 + "\\";
 }
 
 HANDLE createTestPipe(const std::wstring& name) {
@@ -368,7 +382,7 @@ void testUseDeviceAllowsSlowUseResponse() {
             else if (command == "SERVER INFO,OFFICE-HUB-Gr-1") {
                 response = "STATE: Logged in\r\n";
             }
-            else if (command == "USE,OFFICE-HUB-Gr-1.3") {
+            else if (command == expectedUseCommand("OFFICE-HUB-Gr-1.3")) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(150));
                 useReceived = true;
                 response = "OK";
@@ -422,7 +436,7 @@ void testUseDeviceAllowsSlowUseResponse() {
         "LIST",
         "SERVER INFO,OFFICE-HUB-Gr-1",
         "DEVICE INFO,OFFICE-HUB-Gr-1.3",
-        "USE,OFFICE-HUB-Gr-1.3",
+        expectedUseCommand("OFFICE-HUB-Gr-1.3"),
         "DEVICE INFO,OFFICE-HUB-Gr-1.3"
     };
     require(commands == expectedCommands,
@@ -488,7 +502,7 @@ void testUseDeviceFailedResponseIsError() {
             else if (command == "SERVER INFO,OFFICE-HUB-Gr-1") {
                 response = "STATE: Logged in\r\n";
             }
-            else if (command == "USE,OFFICE-HUB-Gr-1.3") {
+            else if (command == expectedUseCommand("OFFICE-HUB-Gr-1.3")) {
                 response = "FAILED";
             }
             else {
@@ -598,7 +612,7 @@ void testUseDeviceRecoversWhenTokenConnectsAfterFailure() {
             else if (command == "SERVER INFO,OFFICE-HUB-Gr-1") {
                 response = "STATE: Logged in\r\n";
             }
-            else if (command == "USE,OFFICE-HUB-Gr-1.4") {
+            else if (command == expectedUseCommand("OFFICE-HUB-Gr-1.4")) {
                 ++useCount;
                 response = "FAILED";
             }
@@ -1028,7 +1042,7 @@ public:
                         }
                         else if (stopObserved_ && incompleteAfterStop_) response = L"PRODUCT: Rutoken lite\n";
                     }
-                    else if (command == "USE," + narrowAscii(endpoint)) {
+                    else if (command == expectedUseCommand(narrowAscii(endpoint))) {
                         ++useCommands;
                         used_ = true;
                         response = L"OK";
