@@ -166,6 +166,9 @@ function Stop-InstallLog {
 
 function Convert-InstallErrorToHuman([string]$Message) {
     if ($Message -like 'DC-PROFILE:*') { return $Message }
+    if ($Message -like 'Another DistControl installation or removal is still running*') {
+        return "Другая установка или удаление DistControl не завершились. Дождитесь окончания операции и повторите установку."
+    }
     $lower = if ($Message) { $Message.ToLowerInvariant() } else { "" }
     if ($lower.Contains("administrator") -or
         $lower.Contains("access is denied") -or

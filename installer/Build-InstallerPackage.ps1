@@ -258,7 +258,7 @@ if ($Unified) {
     if ($CertificatePath -or $CertificateThumbprint) { throw "Unified MSI signing must be configured separately." }
     & (Join-Path $PSScriptRoot "Build-MsiPackage.ps1") -Version $MsiVersion -SkipBuild:$SkipBuild -DefaultServerUrl $DefaultServerUrl -DefaultUsageStateDirectory $DefaultUsageStateDirectory
     $version = [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $ReleaseDir 'DistControl.exe')).FileVersion
-    & (Join-Path $Root "tools\Build-ClientUpdatePackage.ps1") -Version $version
+    & (Join-Path $Root "tools\Build-ClientUpdatePackage.ps1") -Version $version -SkipBuild
     $SkipBuild = $true
     $SetupExePath = Join-Path $DistDir "DistControl-Unified-$version.exe"
 }
@@ -281,6 +281,7 @@ Invoke-CodeSigning -Files @(
     (Join-Path $Root "build\central\DistControl.Updater.exe")
 )
 
+New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
 Build-UninstallExe
 Invoke-CodeSigning -Files @($UninstallExePath)
 

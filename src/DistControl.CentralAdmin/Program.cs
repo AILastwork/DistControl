@@ -18,8 +18,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("DistControl Central Admin")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.9.0.3")]
-[assembly: AssemblyFileVersion("0.9.0.3")]
+[assembly: AssemblyVersion("0.9.4.0")]
+[assembly: AssemblyFileVersion("0.9.4.0")]
 
 namespace DistControl.CentralAdmin
 {
@@ -1463,7 +1463,14 @@ namespace DistControl.CentralAdmin
 
         private static string BuildComputerEditorArguments(string machineName, string profileSid)
         {
-            var owner = new System.Security.Principal.SecurityIdentifier(profileSid);
+            if (String.IsNullOrWhiteSpace(profileSid))
+                throw new InvalidDataException("У регистрации компьютера нет SID профиля. Перед редактированием доступов привяжите профиль через подтверждённую регистрацию.");
+            System.Security.Principal.SecurityIdentifier owner;
+            try { owner = new System.Security.Principal.SecurityIdentifier(profileSid); }
+            catch (ArgumentException)
+            {
+                throw new InvalidDataException("Сервер вернул недопустимый SID профиля. Доступы не изменены.");
+            }
             if (!owner.IsAccountSid() || String.IsNullOrWhiteSpace(machineName) ||
                 machineName.Any(c => !Char.IsLetterOrDigit(c) && c != '-' && c != '_' && c != '.'))
                 throw new InvalidDataException("Не удалось подтвердить компьютер и SID профиля.");
