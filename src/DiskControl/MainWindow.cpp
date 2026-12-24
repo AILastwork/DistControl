@@ -26,6 +26,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -366,7 +367,7 @@ struct VpnBulkDialogData {
     std::wstring savedRevision;
     std::vector<DeviceViewModel> devices;
     std::vector<VpnProfile> profiles;
-    std::wstring book, computer;
+    std::wstring book, computer, profileSid;
     std::vector<WindowsVpnProfileInfo> windowsProfiles;
     HWND editorCombo = nullptr;
     size_t editedDeviceIndex = static_cast<size_t>(-1);
@@ -376,6 +377,71 @@ struct VpnBulkDialogData {
     bool filteringEditor = false;
     bool changed = false;
 };
+
+bool isLocalComputerName(const std::wstring& computerName);
+
+DWORD sendRemoteVpnCredentials(const VpnBulkDialogData& target, const std::wstring& name,
+    const std::wstring& key, const std::wstring& login, const std::wstring& password) {
+    if (target.computer.empty() || target.computer.find_first_not_of(
+            L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.") != std::wstring::npos ||
+        target.profileSid.empty() || target.profileSid.find_first_not_of(L"S-0123456789") != std::wstring::npos)
+        return ERROR_INVALID_PARAMETER;
+
+    wchar_t path[32768]{};
+    const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+    if (!length || length >= std::size(path)) return ERROR_FILE_NOT_FOUND;
+    std::wstring program(path, length);
+    program.resize(program.find_last_of(L'\\') + 1);
+    program += L"DistControl.CentralAdmin.exe";
+    std::wstring command = L"\"" + program + L"\" --vpn-credentials " +
+        target.computer + L" " + target.profileSid;
+
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    HANDLE read = nullptr, write = nullptr;
+    if (!CreatePipe(&read, &write, &security, 8192)) return GetLastError();
+    using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+    Handle input(read, CloseHandle), output(write, CloseHandle);
+    if (!SetHandleInformation(output.get(), HANDLE_FLAG_INHERIT, 0)) return GetLastError();
+    const HANDLE null = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        &security, OPEN_EXISTING, 0, nullptr);
+    if (null == INVALID_HANDLE_VALUE) return GetLastError();
+    Handle sink(null, CloseHandle);
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = input.get();
+    startup.hStdOutput = sink.get();
+    startup.hStdError = sink.get();
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(program.c_str(), command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW,
+            nullptr, nullptr, &startup, &process)) return GetLastError();
+    Handle child(process.hProcess, CloseHandle), thread(process.hThread, CloseHandle);
+    input.reset();
+
+    char payload[8192]{};
+    int size = 0;
+    for (const auto* field : {&name, &key, &login, &password}) {
+        if (size) payload[size++] = '\0';
+        if (field->empty()) continue;
+        const int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, field->data(),
+            static_cast<int>(field->size()), payload + size, static_cast<int>(sizeof(payload)) - size - 1, nullptr, nullptr);
+        if (!bytes) {
+            SecureZeroMemory(payload, sizeof(payload));
+            return ERROR_INVALID_DATA;
+        }
+        size += bytes;
+    }
+    DWORD written = 0;
+    const BOOL sent = WriteFile(output.get(), payload, size, &written, nullptr);
+    SecureZeroMemory(payload, sizeof(payload));
+    output.reset();
+    if (!sent || written != static_cast<DWORD>(size)) return ERROR_BROKEN_PIPE;
+    if (WaitForSingleObject(child.get(), 25000) != WAIT_OBJECT_0) return ERROR_TIMEOUT;
+    DWORD result = ERROR_GEN_FAILURE;
+    if (!GetExitCodeProcess(child.get(), &result)) return GetLastError();
+    return result;
+}
 
 constexpr UINT WM_BULK_VPN_COMMIT = WM_APP + 40;
 
@@ -804,11 +870,29 @@ INT_PTR CALLBACK createVpnDialogProc(HWND dialog, UINT message, WPARAM wParam, L
         HWND protocol = GetDlgItem(dialog, IDC_VPN_PROTOCOL);
         ComboBox_AddString(protocol, L"IKEv2");
         ComboBox_AddString(protocol, L"SSTP");
+        const bool localOwner = isLocalComputerName(data->computer) &&
+            lowerCopy(data->userName) == lowerCopy(PolicyManager::currentUserName());
+        const bool canSave = localOwner || (!isLocalComputerName(data->computer) && !data->profileSid.empty());
+        if (canSave) ComboBox_AddString(protocol, L"L2TP/IPsec с общим ключом");
         ComboBox_SetCurSel(protocol, 0);
+        EnableWindow(GetDlgItem(dialog, IDC_VPN_PSK), FALSE);
+        EnableWindow(GetDlgItem(dialog, IDC_VPN_LOGIN), canSave);
+        EnableWindow(GetDlgItem(dialog, IDC_VPN_PASSWORD), canSave);
+        EnableWindow(GetDlgItem(dialog, IDC_VPN_REMEMBER), canSave);
+        CheckDlgButton(dialog, IDC_VPN_REMEMBER, canSave ? BST_CHECKED : BST_UNCHECKED);
+        SetDlgItemTextW(dialog, IDC_VPN_SAVE_HINT, localOwner
+            ? L"Данные сохраняются в Windows для этой учётной записи. Назначение токену сохраняется отдельно."
+            : L"Для сохранения ключа и пароля нужен обновлённый агент и активный сеанс этого сотрудника на выбранном ПК.");
         return TRUE;
     }
     if (!data || message != WM_COMMAND) return FALSE;
     if (LOWORD(wParam) == IDCANCEL) { EndDialog(dialog, IDCANCEL); return TRUE; }
+    const int selection = ComboBox_GetCurSel(GetDlgItem(dialog, IDC_VPN_PROTOCOL));
+    if (LOWORD(wParam) == IDC_VPN_PROTOCOL && HIWORD(wParam) == CBN_SELCHANGE) {
+        EnableWindow(GetDlgItem(dialog, IDC_VPN_PSK), selection == 2);
+        if (selection != 2) SetDlgItemTextW(dialog, IDC_VPN_PSK, L"");
+        return TRUE;
+    }
     if (LOWORD(wParam) != IDOK) return FALSE;
     const auto name = trim(dialogItemText(dialog, IDC_VPN_NAME));
     const auto host = trim(dialogItemText(dialog, IDC_VPN_HOST));
@@ -817,18 +901,49 @@ INT_PTR CALLBACK createVpnDialogProc(HWND dialog, UINT message, WPARAM wParam, L
         MessageBoxW(dialog, L"Укажите новое уникальное имя VPN и адрес сервера.", L"VPN", MB_ICONWARNING);
         return TRUE;
     }
-    const DWORD error = VpnManager::createUserVpn(data->book, name, host,
-        ComboBox_GetCurSel(GetDlgItem(dialog, IDC_VPN_PROTOCOL)) == 0);
+    const auto protocol = selection == 2 ? WindowsVpnProtocol::L2tpPsk :
+        selection == 1 ? WindowsVpnProtocol::Sstp : WindowsVpnProtocol::IkeV2;
+    const bool localOwner = isLocalComputerName(data->computer) &&
+        lowerCopy(data->userName) == lowerCopy(PolicyManager::currentUserName());
+    const bool remoteOwner = !isLocalComputerName(data->computer) && !data->profileSid.empty();
+    const bool remember = (localOwner || remoteOwner) && IsDlgButtonChecked(dialog, IDC_VPN_REMEMBER) == BST_CHECKED;
+    const std::wstring userName = remember ? trim(dialogItemText(dialog, IDC_VPN_LOGIN)) : L"";
+    std::wstring password = remember ? dialogItemText(dialog, IDC_VPN_PASSWORD) : L"";
+    std::wstring key = (localOwner || remoteOwner) && protocol == WindowsVpnProtocol::L2tpPsk
+        ? dialogItemText(dialog, IDC_VPN_PSK) : L"";
+    DWORD error = ERROR_INVALID_PARAMETER;
+    bool rollbackFailed = false;
+    if (selection >= 0 && (protocol != WindowsVpnProtocol::L2tpPsk || !key.empty()) &&
+        userName.empty() == password.empty() && key.size() <= 256 && userName.size() <= 256 && password.size() <= 256) {
+        if (localOwner) {
+            error = VpnManager::createUserVpn(data->book, name, host, protocol, key, userName, password);
+        }
+        else {
+            error = VpnManager::createUserVpn(data->book, name, host, protocol);
+            if (!error && (!key.empty() || !userName.empty())) {
+                error = sendRemoteVpnCredentials(*data, name, key, userName, password);
+                if (error && error != ERROR_TIMEOUT)
+                    rollbackFailed = VpnManager::removeCreatedUserVpn(data->book, name) != ERROR_SUCCESS;
+            }
+        }
+    }
+    if (!password.empty()) SecureZeroMemory(password.data(), password.size() * sizeof(wchar_t));
+    if (!key.empty()) SecureZeroMemory(key.data(), key.size() * sizeof(wchar_t));
     if (error) {
-        const auto msg = L"Не удалось создать или проверить VPN. Код Windows " + std::to_wstring(error) +
-            L". Проверьте адрес, права и наличие записи в профиле.";
+        std::wstring msg = error == ERROR_NO_SUCH_LOGON_SESSION
+            ? L"Пользователь должен войти в Windows на выбранном ПК для сохранения VPN."
+            : error == ERROR_TIMEOUT
+            ? L"Не получено подтверждение сохранения. Проверьте VPN на выбранном ПК перед повторной попыткой."
+            : L"Не удалось сохранить VPN. Код Windows " + std::to_wstring(error) +
+                L". Проверьте параметры VPN, права администратора, доступность ПК и версию агента.";
+        if (rollbackFailed) msg += L" Windows не удалила созданную запись VPN. Проверьте её на выбранном ПК.";
         MessageBoxW(dialog, msg.c_str(), L"VPN", MB_ICONERROR);
         return TRUE;
     }
     WindowsVpnProfileInfo added;
     added.name = name;
     added.serverAddress = host;
-    added.tunnelType = ComboBox_GetCurSel(GetDlgItem(dialog, IDC_VPN_PROTOCOL)) == 0 ? L"IKEv2" : L"SSTP";
+    added.tunnelType = selection == 2 ? L"L2TP/IPsec" : selection == 1 ? L"SSTP" : L"IKEv2";
     data->windowsProfiles.push_back(added);
     EndDialog(dialog, IDOK);
     return TRUE;
@@ -2048,6 +2163,7 @@ int MainWindow::createVpnForBoundProfile() {
     data.userName = target.accountName;
     data.computer = externalComputerName_;
     data.book = target.phonebookPath;
+    data.profileSid = target.sid;
     data.windowsProfiles = VpnManager::installedProfiles(data.book, allUsersPhonebookPathForComputer(data.computer));
     const auto result = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_VPN_CREATE),
         nullptr, createVpnDialogProc, reinterpret_cast<LPARAM>(&data));
@@ -3366,7 +3482,7 @@ void MainWindow::manageVpnMappings() {
         data.devices = allowedDevices_;
         data.profiles = service_.vpnProfiles();
 
-        const std::wstring computerName = getControlText(computerEdit_);
+        const std::wstring& computerName = externalPolicyEdit_ ? externalComputerName_ : activeAdminComputer_;
         const auto selectedProfile = std::find_if(profileUsers_.begin(), profileUsers_.end(),
             [&userName](const UserProfileEntry& profile) {
                 return lowerCopy(profile.accountName) == lowerCopy(userName);
@@ -3375,6 +3491,7 @@ void MainWindow::manageVpnMappings() {
             lowerCopy(selectedProfile->policyPath) == lowerCopy(PolicyManager().configPath())) {
             data.book = selectedProfile->phonebookPath;
             data.computer = computerName;
+            data.profileSid = selectedProfile->sid;
         }
         if (isLocalComputerName(computerName) &&
             lowerCopy(userName) == lowerCopy(PolicyManager::currentUserName())) {

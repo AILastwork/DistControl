@@ -197,6 +197,35 @@ internal static class ConsoleGrid
         }
     }
 
+    private static void TestVpnCredentialFrame()
+    {
+        var transport = typeof(ClientSummary).Assembly.GetType("DistControl.Shared.RemoteVpn", true);
+        var decode = transport.GetMethod("ReadRequest", BindingFlags.Static | BindingFlags.NonPublic);
+        var fields = new[] { "VPN Лаборатория", "test-shared-key", "test-login", "test-password" };
+        using (var frame = new MemoryStream())
+        using (var writer = new BinaryWriter(frame))
+        {
+            var payload = Encoding.UTF8.GetBytes(String.Join("\0", fields));
+            writer.Write(payload.Length);
+            writer.Write(payload);
+            frame.Position = 0;
+            var parsed = (string[])decode.Invoke(null, new object[] { frame });
+            if (!parsed.SequenceEqual(fields)) throw new Exception("Windows VPN request did not preserve credential fields.");
+
+            frame.SetLength(0);
+            frame.Position = 0;
+            writer.Write(8192);
+            frame.Position = 0;
+            try { decode.Invoke(null, new object[] { frame }); }
+            catch (TargetInvocationException error)
+            {
+                if (error.GetBaseException() is InvalidDataException) return;
+                throw;
+            }
+            throw new Exception("The VPN endpoint accepted an oversized frame.");
+        }
+    }
+
     private static void TestLegacyProfileActions(string path)
     {
         const string userSid = "S-1-5-21-10-20-30-1002";
@@ -371,6 +400,7 @@ internal static class ConsoleGrid
             TestCheckedProfiles(settings);
             TestWorkspace(settings);
             TestLegacyProfileActions(settings);
+            TestVpnCredentialFrame();
             if (Environment.OSVersion.Platform == PlatformID.Win32NT) TestProfileActionClicks(settings);
             string book = Path.Combine(root, "history.xlsx");
             Window.GetMethod("WriteWorkbook", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,

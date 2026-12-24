@@ -1083,12 +1083,19 @@ VpnNameMatch matchVpnChoiceName(const std::vector<std::wstring>& names, const st
 }
 
 unsigned long VpnManager::createUserVpn(const std::wstring& book, const std::wstring& name,
-    const std::wstring& host, bool ikev2) {
+    const std::wstring& host, WindowsVpnProtocol protocol, const std::wstring& preSharedKey,
+    const std::wstring& userName, const std::wstring& password) {
     // Never let RAS fall back to the administrator's default phonebook.
     const auto separator = book.find_last_of(L'\\');
     if (separator == std::wstring::npos || book.substr(separator + 1) != L"rasphone.pbk" ||
         name.empty() || name.size() > RAS_MaxEntryName || host.empty() ||
         host.size() > RAS_MaxPhoneNumber || host.find_first_of(L" \t\r\n/\\@?#") != std::wstring::npos)
+        return ERROR_INVALID_PARAMETER;
+    RASCREDENTIALSW credentials{};
+    if ((protocol != WindowsVpnProtocol::L2tpPsk && !preSharedKey.empty()) ||
+        preSharedKey.size() >= std::size(credentials.szPassword) ||
+        userName.size() >= std::size(credentials.szUserName) || password.size() >= std::size(credentials.szPassword) ||
+        (userName.empty() != password.empty()))
         return ERROR_INVALID_PARAMETER;
     if (host.find(L':') != std::wstring::npos) {
         IN6_ADDR ipv6{};
@@ -1107,7 +1114,14 @@ unsigned long VpnManager::createUserVpn(const std::wstring& book, const std::wst
     RASENTRYW entry{};
     entry.dwSize = sizeof(entry);
     entry.dwType = RASET_Vpn;
-    entry.dwVpnStrategy = ikev2 ? 7 : 5; // VS_Ikev2Only / VS_SstpOnly (missing in older headers)
+    switch (protocol) {
+    case WindowsVpnProtocol::IkeV2: entry.dwVpnStrategy = 7; break; // VS_Ikev2Only
+    case WindowsVpnProtocol::Sstp: entry.dwVpnStrategy = 5; break; // VS_SstpOnly
+    case WindowsVpnProtocol::L2tpPsk:
+        entry.dwVpnStrategy = VS_L2tpOnly;
+        entry.dwfOptions2 |= RASEO2_UsePreSharedKey;
+        break;
+    }
     entry.dwfNetProtocols = RASNP_Ip;
     entry.dwFramingProtocol = RASFP_Ppp;
     entry.dwEncryptionType = ET_Require;
@@ -1120,7 +1134,27 @@ unsigned long VpnManager::createUserVpn(const std::wstring& book, const std::wst
     saved.dwSize = sizeof(saved);
     DWORD size = sizeof(saved);
     result = RasGetEntryPropertiesW(book.c_str(), name.c_str(), &saved, &size, nullptr, nullptr);
-    if (result != ERROR_SUCCESS) return result;
-    return saved.dwType == RASET_Vpn && saved.dwVpnStrategy == entry.dwVpnStrategy &&
-        host == saved.szLocalPhoneNumber ? ERROR_SUCCESS : ERROR_INVALID_DATA;
+    if (!result && (saved.dwType != RASET_Vpn || saved.dwVpnStrategy != entry.dwVpnStrategy ||
+        host != saved.szLocalPhoneNumber)) result = ERROR_INVALID_DATA;
+
+    credentials.dwSize = sizeof(credentials);
+    if (!result && !preSharedKey.empty()) {
+        credentials.dwMask = RASCM_PreSharedKey;
+        copyRasText(credentials.szPassword, std::size(credentials.szPassword), preSharedKey);
+        result = RasSetCredentialsW(book.c_str(), name.c_str(), &credentials, FALSE);
+        SecureZeroMemory(credentials.szPassword, sizeof(credentials.szPassword));
+    }
+    if (!result && !userName.empty()) {
+        credentials.dwMask = RASCM_UserName | RASCM_Password;
+        copyRasText(credentials.szUserName, std::size(credentials.szUserName), userName);
+        copyRasText(credentials.szPassword, std::size(credentials.szPassword), password);
+        result = RasSetCredentialsW(book.c_str(), name.c_str(), &credentials, FALSE);
+        SecureZeroMemory(credentials.szPassword, sizeof(credentials.szPassword));
+    }
+    if (result != ERROR_SUCCESS) RasDeleteEntryW(book.c_str(), name.c_str());
+    return result;
+}
+
+unsigned long VpnManager::removeCreatedUserVpn(const std::wstring& book, const std::wstring& name) {
+    return RasDeleteEntryW(book.c_str(), name.c_str());
 }

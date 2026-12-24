@@ -173,6 +173,7 @@ namespace DistControl.Agent
         }
 
         public int PollSeconds { get { return config == null ? 30 : Math.Max(5, Math.Min(300, config.PollSeconds)); } }
+        public string ProfileSid { get { return config == null ? "" : config.ProfileSid; } }
 
         public void Initialize()
         {
@@ -1167,12 +1168,23 @@ namespace DistControl.Agent
         private void Loop()
         {
             AgentWorker worker = new AgentWorker(configPath);
-            try { worker.Initialize(); }
-            catch { }
-            while (!stopEvent.WaitOne(0))
+            VpnCredentialsListener vpn = null;
+            try
             {
-                worker.RunOnce();
-                if (stopEvent.WaitOne(worker.PollSeconds * 1000)) break;
+                worker.Initialize();
+                using (var identity = WindowsIdentity.GetCurrent())
+                    if (identity.IsSystem && !String.IsNullOrWhiteSpace(worker.ProfileSid) &&
+                        String.Equals(ServiceName, "DistControlAgent-" + worker.ProfileSid, StringComparison.OrdinalIgnoreCase))
+                        vpn = new VpnCredentialsListener(worker.ProfileSid);
+            }
+            catch { }
+            using (vpn)
+            {
+                while (!stopEvent.WaitOne(0))
+                {
+                    worker.RunOnce();
+                    if (stopEvent.WaitOne(worker.PollSeconds * 1000)) break;
+                }
             }
         }
 

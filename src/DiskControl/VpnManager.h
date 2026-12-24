@@ -54,10 +54,14 @@ struct ActiveVpnConnectionInfo {
     std::wstring phonebookPath;
 };
 
+enum class WindowsVpnProtocol { IkeV2, Sstp, L2tpPsk };
+
 class VpnManager {
 public:
     static unsigned long createUserVpn(const std::wstring& book, const std::wstring& name,
-        const std::wstring& host, bool ikev2);
+        const std::wstring& host, WindowsVpnProtocol protocol, const std::wstring& preSharedKey = {},
+        const std::wstring& userName = {}, const std::wstring& password = {});
+    static unsigned long removeCreatedUserVpn(const std::wstring& book, const std::wstring& name);
     static bool canUseReserve(const VpnProfile& primary, unsigned long error);
     static VpnProfile sessionProfile(const VpnProfile& primary);
     static VpnVerificationResult connectWithReserve(const VpnProfile& primary,

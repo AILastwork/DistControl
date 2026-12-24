@@ -2374,6 +2374,12 @@ namespace DistControl.CentralAdmin
         [STAThread]
         private static void Main(string[] args)
         {
+            if (args.Length == 3 && args[0] == "--vpn-credentials")
+            {
+                using (var input = Console.OpenStandardInput())
+                    Environment.ExitCode = DistControl.Shared.RemoteVpn.Send(args[1], args[2], input);
+                return;
+            }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length > 0 && args[0] == "--find-profile")

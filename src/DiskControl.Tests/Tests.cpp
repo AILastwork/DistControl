@@ -2880,10 +2880,13 @@ void testReserveVpn() {
     VpnManager::failNextDialForTests(809);
     require(VpnManager::connectWithReserve(primary, {}, false).profileName == disabled.name,
         "Initial network timeout must switch to reserve.");
-    require(VpnManager::createUserVpn(L"", L"Test", L"example.com", true) == ERROR_INVALID_PARAMETER,
+    require(VpnManager::createUserVpn(L"", L"Test", L"example.com", WindowsVpnProtocol::IkeV2) == ERROR_INVALID_PARAMETER,
         "Missing phonebook must not select the administrator.");
-    require(VpnManager::createUserVpn(L"C:\\test\\rasphone.pbk", L"Test", L"https://invalid", false)
+    require(VpnManager::createUserVpn(L"C:\\test\\rasphone.pbk", L"Test", L"https://invalid", WindowsVpnProtocol::Sstp)
         == ERROR_INVALID_PARAMETER, "Reject URLs before writing.");
+    require(VpnManager::createUserVpn(L"C:\\test\\rasphone.pbk", L"Test", L"example.com",
+        WindowsVpnProtocol::L2tpPsk, L"example-key", L"example-user") == ERROR_INVALID_PARAMETER,
+        "Reject an incomplete password before creating the VPN.");
 }
 
 void testAutomaticVpnMatch() {
