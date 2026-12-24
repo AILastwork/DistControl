@@ -2267,6 +2267,10 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             }
             const std::wstring requestedUser = getControlText(assignUserEdit_);
             if (lowerCopy(requestedUser) == lowerCopy(loadedPolicyUser_)) return 0;
+            if (HIWORD(wParam) == CBN_KILLFOCUS &&
+                std::none_of(profileUsers_.begin(), profileUsers_.end(), [&](const UserProfileEntry& profile) {
+                    return lowerCopy(profile.accountName) == lowerCopy(requestedUser);
+                })) return 0;
             if (adminAccessDirty_) {
                 // Save against the loaded profile even after the combo box has changed.
                 suppressAdminUserChange_ = true;
@@ -2348,6 +2352,12 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         case IDC_FIND_PROFILE:
             if (kAdminBuild) {
+                const std::wstring search = trim(getControlText(assignUserEdit_));
+                if (adminAccessLoaded_ && lowerCopy(search) != lowerCopy(loadedPolicyUser_)) {
+                    suppressAdminUserChange_ = true;
+                    SetWindowTextW(assignUserEdit_, loadedPolicyUser_.c_str());
+                    suppressAdminUserChange_ = false;
+                }
                 if (!confirmLeaveAdminChanges()) return 0;
                 wchar_t path[32768]{};
                 const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
@@ -2355,7 +2365,6 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 std::wstring exe(path, length);
                 exe.resize(exe.find_last_of(L'\\') + 1);
                 exe += L"DistControl.CentralAdmin.exe";
-                std::wstring search = trim(getControlText(assignUserEdit_));
                 // The query is a single argument, including domain separators and any literal quotes.
                 std::wstring args = L"--find-profile \"";
                 size_t slashes = 0;

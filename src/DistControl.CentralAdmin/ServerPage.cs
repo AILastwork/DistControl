@@ -25,7 +25,7 @@ namespace DistControl.CentralAdmin
         private TabPage BuildServerPage()
         {
             var page = new TabPage("Адрес и подключение ПК") { AutoScroll = true };
-            var url = new TextBox { Left = 168, Top = 17, Width = 475 };
+            var url = new TextBox { Left = 168, Top = 17, Width = 475, Text = serverText.Text };
             serverText.TextChanged += delegate { url.Text = serverText.Text; };
             var connect = new Button { Left = 655, Top = 15, Width = 126, Text = "Подключиться" };
             connect.Click += async delegate
