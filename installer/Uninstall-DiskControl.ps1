@@ -530,7 +530,7 @@ if ($interactiveTask) {
 if (-not $DryRun) {
     $root = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '\'
     foreach ($process in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
-        if ($process.Name -in @('DistControl.exe', 'DistControl.Admin.exe', 'DistControl.Agent.exe', 'dkcl64.exe') -and
+        if ($process.Name -in @('DistControl.exe', 'DistControl.Admin.exe', 'DistControl.CentralAdmin.exe', 'DistControl.Agent.exe', 'dkcl64.exe') -and
             $process.ExecutablePath -and $process.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
             Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
         }

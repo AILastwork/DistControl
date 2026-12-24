@@ -45,10 +45,12 @@ internal static class SetupProbe
     $xml.Save($wxs)
     $wix = & (Join-Path $root 'installer\Get-WixToolDirectory.ps1')
     $object = Join-Path $temp 'ClientTest.wixobj'
-    & (Join-Path $wix 'candle.exe') -nologo -arch x64 '-dProductVersion=1.0.0' "-dSetupExePath=$exe" -out $object $wxs
-    if ($LASTEXITCODE -ne 0) { throw 'WiX failed to compile the client MSI.' }
-    & (Join-Path $wix 'light.exe') -nologo -out $msi $object
-    if ($LASTEXITCODE -ne 0) { throw 'WiX failed to link the client MSI.' }
+    $messages = & (Join-Path $wix 'candle.exe') -nologo -arch x64 '-dProductVersion=1.0.0' "-dSetupExePath=$exe" -out $object $wxs
+    $messages | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "WiX compilation failed. $($messages -join ' ')" }
+    $messages = & (Join-Path $wix 'light.exe') -nologo -ext (Join-Path $wix 'WixUIExtension.dll') -cultures:ru-ru -out $msi $object
+    $messages | Write-Host
+    if ($LASTEXITCODE -ne 0) { throw "WiX linking failed. $($messages -join ' ')" }
 
     $install = @('/i', ('"' + $msi + '"'))
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
@@ -79,6 +81,7 @@ internal static class SetupProbe
     Write-Host 'Client MSI passed validation, confirmed SID transfer and uninstall on Windows.'
 }
 catch {
+    Write-Host "::error::$($_.Exception.GetBaseException().Message -replace '[\r\n]+',' ')"
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 65 | Write-Host }
     throw
 }

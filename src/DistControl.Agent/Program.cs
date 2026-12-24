@@ -700,7 +700,7 @@ namespace DistControl.Agent
         private bool HasRunningClientApplications()
         {
             string root = Path.GetFullPath(config.InstallDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            foreach (string name in new[] { "DistControl", "DistControl.Admin" })
+            foreach (string name in new[] { "DistControl", "DistControl.Admin", "DistControl.CentralAdmin" })
                 foreach (Process process in Process.GetProcessesByName(name))
                     using (process)
                     {

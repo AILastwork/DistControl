@@ -84,8 +84,17 @@
     </InstallExecuteSequence>
 
     <UI>
-      <TextStyle Id="DistControlDialogFont" FaceName="Tahoma" Size="9" />
-      <Property Id="DefaultUIFont" Value="DistControlDialogFont" />
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="ExitDialog" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="UserExit" />
       <Dialog Id="SelectDistControlProfile" Width="370" Height="180" Title="Установка клиента DistControl">
         <Control Id="Heading" Type="Text" X="16" Y="12" Width="338" Height="14"
                  Text="Выберите профиль Windows для установки." />
@@ -109,10 +118,11 @@
         </Control>
       </Dialog>
       <InstallUISequence>
-        <Show Dialog="SelectDistControlProfile" Before="ExecuteAction">
+        <Show Dialog="SelectDistControlProfile" Before="ProgressDlg">
           UILevel = 5 AND NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE AND NOT DISTCONTROLTARGETUSERSID
         </Show>
       </InstallUISequence>
     </UI>
+    <UIRef Id="WixUI_Common" />
   </Product>
 </Wix>

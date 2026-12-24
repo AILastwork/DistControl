@@ -57,7 +57,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "WiX candle.exe failed."
 }
 
-& $Light -nologo -out $Output $WixObj
+& $Light -nologo -ext (Join-Path $WixTools "WixUIExtension.dll") -cultures:ru-ru -out $Output $WixObj
 if ($LASTEXITCODE -ne 0) {
     throw "WiX light.exe failed."
 }
