@@ -16,7 +16,7 @@ foreach ($source in @("$PSScriptRoot\ServerAddressTests.cs", "$PSScriptRoot\Owne
             $options += '--hour'
         }
     }
-    $references = @('/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll', '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll',
+    $references = @('/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll', '/reference:System.Web.Extensions.dll', '/reference:System.Windows.Forms.dll', '/reference:System.Drawing.dll', '/reference:System.DirectoryServices.Protocols.dll',
         "/reference:$bin\DistControl.Agent.exe", "/reference:$bin\DistControl.Server.exe",
         "/reference:$bin\DistControl.CentralAdmin.exe")
     $compilerOutput = & $compiler /nologo @references /platform:x64 /codepage:65001 "/out:$exe" @inputs

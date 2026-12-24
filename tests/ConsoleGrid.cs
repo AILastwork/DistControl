@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.DirectoryServices.Protocols;
 using System.Drawing;
 using System.Diagnostics;
 using System.IO;
@@ -117,6 +118,26 @@ internal static class ConsoleGrid
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
         string filter = (string)picker.GetMethod("EscapeFilter", flags).Invoke(null, new object[] { "Иванов*(x)\\" });
         if (filter != @"Иванов\2a\28x\29\5c") throw new Exception("AD search filters must preserve names and escape special characters.");
+        var request = (SearchRequest)picker.GetMethod("EmployeeSearchRequest", flags)
+            .Invoke(null, new object[] { "DC=example,DC=test", "Никитин*" });
+        if (request.DistinguishedName != "DC=example,DC=test" || request.Scope != SearchScope.Subtree ||
+            request.SizeLimit != 101 || !request.Attributes.Contains("objectSid") ||
+            !((string)request.Filter).Contains(@"(sn=*Никитин\2a*)"))
+            throw new Exception("LDAP must search the domain context with bounded, escaped criteria and request the owner SID.");
+
+        const string profileSid = "S-1-5-21-10-20-30-1002";
+        var registrations = new[] {
+            new ClientSummary { MachineName = "PC1", ProfileSid = profileSid },
+            new ClientSummary { MachineName = "PC2", UserName = @"LAB\legacy" },
+            new ClientSummary { MachineName = "PC3", UserName = @"OTHER\legacy" },
+            new ClientSummary { MachineName = "PC4", UserName = @"LAB\legacy", ProfileSid = "S-1-5-21-10-20-30-1003" },
+            new ClientSummary { MachineName = "PC5", UserName = "legacy" }
+        };
+        var listComputers = picker.GetMethod("ComputersForProfile", flags);
+        var confirmed = (string[])listComputers.Invoke(null, new object[] { registrations, profileSid, @"LAB\legacy" });
+        var unconfirmed = (string[])listComputers.Invoke(null, new object[] { registrations, profileSid, null });
+        if (!confirmed.SequenceEqual(new[] { "PC1", "PC2" }) || !unconfirmed.SequenceEqual(new[] { "PC1" }))
+            throw new Exception("A legacy agent requires a confirmed full account. A registered SID must take priority.");
         string args = (string)picker.GetMethod("EditorArguments", flags).Invoke(null,
             new object[] { "PC2", "S-1-5-21-10-20-30-1002", true });
         if (args != "--computer \"PC2\" --target-user \"S-1-5-21-10-20-30-1002\" --add-vpn")

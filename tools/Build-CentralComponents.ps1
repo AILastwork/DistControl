@@ -60,7 +60,7 @@ Build-CSharp "DistControl.CentralAdmin.exe" `
       (Join-Path $root "src\DistControl.CentralAdmin\Computers.cs"),
       (Join-Path $root "src\DistControl.CentralAdmin\ServerPage.cs"),
       (Join-Path $root "src\Shared\VersionFooter.cs")) `
-    @("System.Windows.Forms.dll", "System.Drawing.dll", "System.Web.Extensions.dll", "System.Security.dll", "System.DirectoryServices.dll", "System.DirectoryServices.AccountManagement.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll") `
+    @("System.Windows.Forms.dll", "System.Drawing.dll", "System.Web.Extensions.dll", "System.Security.dll", "System.DirectoryServices.dll", "System.DirectoryServices.Protocols.dll", "System.DirectoryServices.AccountManagement.dll", "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll") `
     "winexe" `
     (Join-Path $root "src\DistControl.CentralAdmin\DistControl.CentralAdmin.manifest") `
     (Join-Path $root "src\DistControl.CentralAdmin\RemoteClient.ps1")

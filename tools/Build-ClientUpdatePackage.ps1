@@ -23,6 +23,7 @@ if (-not $SkipBuild) {
 $files = @(
     @{ Source = (Join-Path $release "DistControl.exe"); Target = "DistControl.exe" },
     @{ Source = (Join-Path $release "DistControl.Admin.exe"); Target = "DistControl.Admin.exe" },
+    @{ Source = (Join-Path $central "DistControl.CentralAdmin.exe"); Target = "DistControl.CentralAdmin.exe" },
     @{ Source = (Join-Path $central "DistControl.Agent.exe"); Target = "DistControl.Agent.exe" },
     @{ Source = (Join-Path $central "DistControl.Updater.exe"); Target = "DistControl.Updater.exe" }
 )

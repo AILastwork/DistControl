@@ -26,6 +26,8 @@
     <Property Id="DISTCONTROLSERVERURL" Secure="yes" />
     <Property Id="DISTCONTROLCLIENTREMOVED" Secure="yes" />
     <Property Id="DISTCONTROLENSUREUSER" Secure="yes" />
+    <Property Id="DistControlQuote" Value="&quot;" />
+    <Property Id="DistControlBackslash" Value="\" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="ProgramFiles64Folder">
@@ -44,6 +46,13 @@
     </Feature>
 
     <CustomAction
+        Id="RequireDistControlProfile"
+        Error="Укажите SID целевого профиля в свойстве DISTCONTROLTARGETUSERSID." />
+    <CustomAction
+        Id="RejectDistControlArgument"
+        Error="Параметры установки DistControl не могут содержать кавычки или обратные косые черты." />
+
+    <CustomAction
         Id="RunDistControlSetup"
         FileKey="DistControlSetupExe"
         ExeCommand="--msi-silent --target-user-sid &quot;[DISTCONTROLTARGETUSERSID]&quot; --ensure-user &quot;[DISTCONTROLENSUREUSER]&quot; --server-url &quot;[DISTCONTROLSERVERURL]&quot;"
@@ -60,8 +69,50 @@
         Return="check" />
 
     <InstallExecuteSequence>
+      <Custom Action="RequireDistControlProfile" After="CostFinalize">
+        NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE AND NOT DISTCONTROLTARGETUSERSID
+      </Custom>
+      <Custom Action="RejectDistControlArgument" Before="InstallValidate"><![CDATA[
+        NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE AND (
+          DISTCONTROLTARGETUSERSID >< DistControlQuote OR DISTCONTROLTARGETUSERSID >< DistControlBackslash OR
+          DISTCONTROLSERVERURL >< DistControlQuote OR DISTCONTROLSERVERURL >< DistControlBackslash OR
+          DISTCONTROLENSUREUSER >< DistControlQuote OR DISTCONTROLENSUREUSER >< DistControlBackslash
+        )
+      ]]></Custom>
       <Custom Action="RunDistControlSetup" After="InstallFiles">NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="RunDistControlUninstall" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT DISTCONTROLCLIENTREMOVED</Custom>
     </InstallExecuteSequence>
+
+    <UI>
+      <TextStyle Id="DistControlDialogFont" FaceName="Tahoma" Size="9" />
+      <Property Id="DefaultUIFont" Value="DistControlDialogFont" />
+      <Dialog Id="SelectDistControlProfile" Width="370" Height="180" Title="Установка клиента DistControl">
+        <Control Id="Heading" Type="Text" X="16" Y="12" Width="338" Height="14"
+                 Text="Выберите профиль Windows для установки." />
+        <Control Id="Account" Type="Text" X="16" Y="32" Width="338" Height="24"
+                 Text="Учётная запись запуска MSI — [LogonUser]. SID: [UserSID]" />
+        <Control Id="UseInstallerProfile" Type="PushButton" X="16" Y="60" Width="160" Height="19"
+                 Text="Установить для этой записи">
+          <Condition Action="disable">NOT UserSID</Condition>
+          <Publish Property="DISTCONTROLTARGETUSERSID" Value="[UserSID]" Order="1">UserSID</Publish>
+          <Publish Event="EndDialog" Value="Return" Order="2">UserSID</Publish>
+        </Control>
+        <Control Id="OtherExplanation" Type="Text" X="16" Y="91" Width="338" Height="26"
+                 Text="Для другого профиля введите его SID. В сеансе сотрудника его покажет команда whoami /user." />
+        <Control Id="TargetSid" Type="Edit" X="16" Y="120" Width="338" Height="17"
+                 Property="DISTCONTROLTARGETUSERSID" />
+        <Control Id="UseEnteredSid" Type="PushButton" X="16" Y="147" Width="110" Height="19" Default="yes" Text="Установить по SID">
+          <Publish Event="EndDialog" Value="Return">DISTCONTROLTARGETUSERSID</Publish>
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="274" Y="147" Width="80" Height="19" Cancel="yes" Text="Отмена">
+          <Publish Event="EndDialog" Value="Exit">1</Publish>
+        </Control>
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="SelectDistControlProfile" Before="ExecuteAction">
+          UILevel = 5 AND NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE AND NOT DISTCONTROLTARGETUSERSID
+        </Show>
+      </InstallUISequence>
+    </UI>
   </Product>
 </Wix>

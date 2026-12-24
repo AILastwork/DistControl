@@ -1,7 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.DirectoryServices;
+using System.DirectoryServices.ActiveDirectory;
+using System.DirectoryServices.Protocols;
 using System.IO;
 using System.Linq;
 using System.Security.Principal;
@@ -24,6 +25,19 @@ namespace DistControl.CentralAdmin
                 .Replace(")", @"\29").Replace("\0", @"\00");
         }
 
+        internal static SearchRequest EmployeeSearchRequest(string namingContext, string query)
+        {
+            string term = EscapeFilter(query);
+            return new SearchRequest(namingContext,
+                "(&(objectCategory=person)(objectClass=user)(|(sAMAccountName=" + term +
+                ")(userPrincipalName=" + term + ")(displayName=*" + term + "*)(sn=*" + term +
+                "*)(givenName=*" + term + "*)))", SearchScope.Subtree, "displayName", "sAMAccountName", "objectSid")
+            {
+                SizeLimit = 101,
+                TimeLimit = TimeSpan.FromSeconds(6)
+            };
+        }
+
         private static List<Employee> Search(string query)
         {
             string domain = null;
@@ -36,32 +50,61 @@ namespace DistControl.CentralAdmin
                 query = query.Substring(slash + 1).Trim();
                 if (query.Length == 0) throw new ArgumentException("Укажите логин после имени домена.");
             }
-            string prefix = domain == null ? "LDAP://" : "LDAP://" + domain + "/";
-            using (var root = new DirectoryEntry(prefix + "RootDSE"))
-            using (var directory = new DirectoryEntry(prefix + Convert.ToString(root.Properties["defaultNamingContext"].Value)))
-            using (var search = new DirectorySearcher(directory))
+            using (var directory = domain == null ? Domain.GetCurrentDomain() :
+                Domain.GetDomain(new DirectoryContext(DirectoryContextType.Domain, domain)))
+            using (var controller = directory.FindDomainController())
+            using (var ldap = new LdapConnection(new LdapDirectoryIdentifier(controller.Name)))
             {
-                string term = EscapeFilter(query);
-                search.Filter = "(&(objectCategory=person)(objectClass=user)(|(sAMAccountName=" + term +
-                    ")(userPrincipalName=" + term + ")(displayName=*" + term + "*)(sn=*" + term +
-                    "*)(givenName=*" + term + "*)))";
-                search.PropertiesToLoad.AddRange(new[] { "displayName", "sAMAccountName", "objectSid" });
-                search.SizeLimit = 101;
-                search.ServerTimeLimit = TimeSpan.FromSeconds(6);
-                search.ClientTimeout = TimeSpan.FromSeconds(10);
-                using (var results = search.FindAll())
+                ldap.AuthType = AuthType.Negotiate;
+                ldap.Timeout = TimeSpan.FromSeconds(10);
+                ldap.SessionOptions.ProtocolVersion = 3;
+                ldap.SessionOptions.Signing = true;
+                ldap.SessionOptions.Sealing = true;
+                ldap.SessionOptions.ReferralChasing = ReferralChasingOptions.None;
+                ldap.Bind();
+
+                var root = (SearchResponse)ldap.SendRequest(
+                    new SearchRequest("", "(objectClass=*)", SearchScope.Base, "defaultNamingContext"));
+                var context = root.Entries.Count == 1 ? root.Entries[0].Attributes["defaultNamingContext"] : null;
+                if (context == null || context.Count != 1 || String.IsNullOrWhiteSpace(Convert.ToString(context[0])))
+                    throw new InvalidOperationException("Контроллер домена не вернул корень каталога Active Directory.");
+
+                SearchResponse response;
+                try { response = (SearchResponse)ldap.SendRequest(EmployeeSearchRequest(Convert.ToString(context[0]), query)); }
+                catch (DirectoryOperationException error)
                 {
-                    if (results.Count > 100) throw new InvalidOperationException("Слишком много результатов. Уточните ФИО или логин.");
-                    return results.Cast<SearchResult>().Where(r => r.Properties["objectSid"].Count == 1 &&
-                        r.Properties["samaccountname"].Count == 1).Select(r =>
-                    {
-                        var sid = new SecurityIdentifier((byte[])r.Properties["objectSid"][0], 0);
-                        string login = Convert.ToString(r.Properties["samaccountname"][0]);
-                        return new Employee { Sid = sid.Value, Login = login,
-                            Name = r.Properties["displayname"].Count == 0 ? login : Convert.ToString(r.Properties["displayname"][0]) };
-                    }).OrderBy(e => e.Name).ToList();
+                    if (error.Response == null || error.Response.ResultCode != ResultCode.SizeLimitExceeded) throw;
+                    throw new InvalidOperationException("Слишком много результатов. Уточните ФИО или логин.", error);
                 }
+                if (response.Entries.Count > 100)
+                    throw new InvalidOperationException("Слишком много результатов. Уточните ФИО или логин.");
+
+                var employees = new List<Employee>();
+                foreach (SearchResultEntry entry in response.Entries)
+                {
+                    var sidAttribute = entry.Attributes["objectSid"];
+                    var loginAttribute = entry.Attributes["sAMAccountName"];
+                    if (sidAttribute == null || sidAttribute.Count != 1 ||
+                        loginAttribute == null || loginAttribute.Count != 1) continue;
+                    var sid = new SecurityIdentifier((byte[])sidAttribute.GetValues(typeof(byte[]))[0], 0);
+                    if (!sid.IsAccountSid()) continue;
+                    string login = Convert.ToString(loginAttribute[0]);
+                    var names = entry.Attributes["displayName"];
+                    employees.Add(new Employee { Sid = sid.Value, Login = login,
+                        Name = names == null || names.Count == 0 ? login : Convert.ToString(names[0]) });
+                }
+                return employees.OrderBy(employee => employee.Name).ToList();
             }
+        }
+
+        internal static string[] ComputersForProfile(IEnumerable<ClientSummary> clients, string sid, string confirmedAccount)
+        {
+            return clients.Where(client => String.IsNullOrWhiteSpace(client.ProfileSid)
+                    ? !String.IsNullOrEmpty(confirmedAccount) &&
+                        String.Equals(client.UserName, confirmedAccount, StringComparison.OrdinalIgnoreCase)
+                    : String.Equals(client.ProfileSid, sid, StringComparison.OrdinalIgnoreCase))
+                .Select(client => client.MachineName).Where(name => !String.IsNullOrWhiteSpace(name))
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name).ToArray();
         }
 
         internal static void OpenEditor(string machine, string sid, bool addVpn)
@@ -138,20 +181,29 @@ namespace DistControl.CentralAdmin
                 var close = new Button { Left = 524, Top = 334, Width = 94, Text = "Закрыть", DialogResult = DialogResult.Cancel };
                 List<ClientSummary> clients = new List<ClientSummary>();
                 string clientStatus = "";
-                people.SelectedIndexChanged += delegate
+                people.SelectedIndexChanged += async delegate
                 {
                     machine.Items.Clear();
                     machine.Text = "";
                     var employee = people.SelectedItem as Employee;
                     open.Enabled = employee != null;
                     if (employee == null) return;
-                    var computers = clients.Where(c => String.Equals(c.ProfileSid, employee.Sid, StringComparison.OrdinalIgnoreCase))
-                        .Select(c => c.MachineName).Where(name => !String.IsNullOrWhiteSpace(name))
-                        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name).ToArray();
-                    machine.Items.AddRange(computers);
                     if (!String.IsNullOrWhiteSpace(preferredMachine)) machine.Text = preferredMachine;
-                    else if (computers.Length == 1) machine.SelectedIndex = 0;
-                    info.Text = computers.Length == 0 ? "В реестре агентов нет ПК для этого SID. Введите имя компьютера вручную." :
+                    string confirmedAccount = null;
+                    if (clients.Any(client => String.IsNullOrWhiteSpace(client.ProfileSid)))
+                    {
+                        try
+                        {
+                            confirmedAccount = await Task.Run(() =>
+                                new SecurityIdentifier(employee.Sid).Translate(typeof(NTAccount)).Value);
+                        }
+                        catch (SystemException) { }
+                        if (dialog.IsDisposed || !ReferenceEquals(people.SelectedItem, employee)) return;
+                    }
+                    var computers = ComputersForProfile(clients, employee.Sid, confirmedAccount);
+                    machine.Items.AddRange(computers);
+                    if (computers.Length == 1 && machine.Text.Length == 0) machine.SelectedIndex = 0;
+                    info.Text = computers.Length == 0 ? "В реестре агентов нет ПК для этого профиля. Введите имя компьютера вручную." :
                         (computers.Length == 1 ? "Подставлен ПК из реестра агентов. Имя можно изменить." :
                         "Найдено несколько ПК для этого SID. Выберите нужный или введите имя.");
                     if (clientStatus.Length != 0) info.Text += " " + clientStatus;
@@ -186,7 +238,11 @@ namespace DistControl.CentralAdmin
                         if (found.Count == 1) people.SelectedIndex = 0;
                         else info.Text = found.Count == 0 ? "В Active Directory ничего не найдено." : "Выберите сотрудника из списка.";
                     }
-                    catch (Exception error) { if (!dialog.IsDisposed) info.Text = error.GetBaseException().Message; }
+                    catch (Exception error)
+                    {
+                        if (!dialog.IsDisposed)
+                            info.Text = "Поиск в Active Directory не выполнен. " + error.Message;
+                    }
                     finally { if (!dialog.IsDisposed) find.Enabled = true; }
                 };
                 open.Click += delegate

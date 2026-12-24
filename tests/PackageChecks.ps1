@@ -20,10 +20,10 @@ try {
             $required = @('DistControl.CentralAdmin.exe','DistControl.Admin.exe')
             if ($name -eq 'DistControl-Server.zip') { $required += 'DistControl.Server.exe' }
             if ($name -like 'DistControl-Update-*') {
-                $required = @('DistControl.exe','DistControl.Admin.exe','DistControl.Agent.exe','DistControl.Updater.exe')
+                $required += @('DistControl.exe','DistControl.Agent.exe','DistControl.Updater.exe')
                 $reader = [IO.StreamReader]::new($zip.GetEntry('manifest.json').Open())
                 try { $manifest = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
-                if ($manifest.version -ne $version -or $manifest.files.Count -ne 4) { throw "Wrong update manifest" }
+                if ($manifest.version -ne $version -or $manifest.files.Count -ne $required.Count) { throw "Wrong update manifest" }
                 foreach ($binaryName in $required) {
                     $item = @($manifest.files | Where-Object path -eq $binaryName)
                     if ($item.Count -ne 1 -or $item[0].sha256 -ne (Get-FileHash -LiteralPath $files[$binaryName]).Hash) {

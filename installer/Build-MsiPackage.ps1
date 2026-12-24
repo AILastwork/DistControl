@@ -11,12 +11,6 @@ param(
 $ErrorActionPreference = "Stop"
 $Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $DistDir = Join-Path $Root "dist"
-$BuildToolsDir = Join-Path $Root "build\tools"
-$WixDir = Join-Path $BuildToolsDir "wix-$WixVersion"
-$WixPackage = Join-Path $BuildToolsDir "wix-$WixVersion.nupkg"
-$WixZip = Join-Path $BuildToolsDir "wix-$WixVersion.zip"
-$Candle = Join-Path $WixDir "tools\candle.exe"
-$Light = Join-Path $WixDir "tools\light.exe"
 $Wxs = Join-Path $PSScriptRoot "msi\DistControl.Client.wxs"
 $SetupExe = Join-Path $DistDir "DistControl-Setup.exe"
 $ObjDir = Join-Path $Root "build\msi"
@@ -42,20 +36,9 @@ if ($LASTEXITCODE -ne 0) {
     throw "DistControl setup build failed."
 }
 
-if (-not (Test-Path -LiteralPath $Candle) -or -not (Test-Path -LiteralPath $Light)) {
-    Write-Host "Download WiX Toolset $WixVersion to $WixDir"
-    New-Item -ItemType Directory -Path $BuildToolsDir -Force | Out-Null
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -UseBasicParsing `
-        -Uri "https://www.nuget.org/api/v2/package/wix/$WixVersion" `
-        -OutFile $WixPackage
-    Copy-Item -LiteralPath $WixPackage -Destination $WixZip -Force
-    if (Test-Path -LiteralPath $WixDir) {
-        Remove-Item -LiteralPath $WixDir -Recurse -Force
-    }
-    [IO.Compression.ZipFile]::ExtractToDirectory($WixZip, $WixDir)
-    Remove-Item -LiteralPath $WixPackage, $WixZip -Force -ErrorAction SilentlyContinue
-}
+$WixTools = & (Join-Path $PSScriptRoot "Get-WixToolDirectory.ps1") -WixVersion $WixVersion
+$Candle = Join-Path $WixTools "candle.exe"
+$Light = Join-Path $WixTools "light.exe"
 
 foreach ($path in @($Candle, $Light, $Wxs, $SetupExe)) {
     if (-not (Test-Path -LiteralPath $path)) {

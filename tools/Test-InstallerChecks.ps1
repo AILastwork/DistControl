@@ -63,6 +63,9 @@ $installScript = Get-Content -LiteralPath (Join-Path $root 'installer\Install-Di
 $uninstallScript = Get-Content -LiteralPath (Join-Path $root 'installer\Uninstall-DiskControl.ps1') -Raw
 $uninstallBootstrapper = Get-Content -LiteralPath (Join-Path $root 'installer\UninstallBootstrapper.cs') -Raw
 Assert-True ($installScript.Contains('Register-MachineInstallContext')) 'installer must persist the user profile context for MSI uninstall'
+Assert-True ($installScript.Contains('Copy-RequiredFile (Join-Path $SourceRoot "build\central\DistControl.CentralAdmin.exe") (Join-Path $InstallDir "DistControl.CentralAdmin.exe")')) 'the installed editor must have its profile picker'
+$legacyCleanup = [regex]::Match($installScript, '(?s)function Remove-LegacyDiagnostics \{.*?(?=\r?\nfunction )').Value
+Assert-True ($legacyCleanup -and !$legacyCleanup.Contains('DistControl.CentralAdmin.exe')) 'legacy cleanup must preserve the profile picker'
 Assert-True ($uninstallScript.Contains('{8E2503E8-7098-4FF1-9278-7AC5C473E0CF}')) 'EXE uninstall must query MSI products by UpgradeCode'
 Assert-True ($uninstallScript.Contains('DISTCONTROLCLIENTREMOVED=1')) 'EXE uninstall must protect the MSI callback from recursion'
 Assert-True ($uninstallBootstrapper.Contains('--skip-msi-unregister')) 'MSI uninstall must pass the recursion guard to the client uninstaller'

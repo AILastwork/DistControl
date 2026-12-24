@@ -2505,10 +2505,14 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 }
                 args.append(slashes * 2, L'\\');
                 args.push_back(L'"');
-                if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", exe.c_str(), args.c_str(),
-                        nullptr, SW_SHOWNORMAL)) <= 32)
-                    MessageBoxW(hwnd_, L"Рядом с редактором требуется DistControl.CentralAdmin.exe из комплекта консоли.",
-                        L"DistControl Admin", MB_OK | MB_ICONERROR);
+                const auto result = reinterpret_cast<INT_PTR>(
+                    ShellExecuteW(hwnd_, L"open", exe.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL));
+                if (result <= 32) {
+                    const auto message = result == SE_ERR_FNF || result == SE_ERR_PNF
+                        ? L"Не найден компонент выбора профиля. Обновите DistControl или распакуйте комплект консоли целиком и запустите редактор из него.\n\n" + exe
+                        : L"Не удалось открыть выбор профиля. Код запуска " + std::to_wstring(result) + L".\n\n" + exe;
+                    MessageBoxW(hwnd_, message.c_str(), L"DistControl Admin", MB_OK | MB_ICONERROR);
+                }
             }
             break;
         case IDC_VPN_MAPPINGS:

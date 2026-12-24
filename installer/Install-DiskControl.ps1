@@ -1319,7 +1319,6 @@ function Remove-LegacyDiagnostics {
     foreach ($path in @(
         (Join-Path $startMenu "DistControl Diagnostics.lnk"),
         (Join-Path $startMenu "DistControl Central Admin.lnk"),
-        (Join-Path $InstallDir "DistControl.CentralAdmin.exe"),
         (Join-Path $InstallerDir "Diagnose-DiskControl.ps1"),
         (Join-Path $InstallDir "diagnose.cmd")
     )) {
@@ -1787,6 +1786,7 @@ if (-not $SkipBuild) {
 $required = @(
     (Join-Path $ReleaseDir "DistControl.exe"),
     (Join-Path $ReleaseDir "DistControl.Admin.exe"),
+    (Join-Path $SourceRoot "build\central\DistControl.CentralAdmin.exe"),
     (Join-Path $SourceRoot "build\central\DistControl.Agent.exe"),
     (Join-Path $SourceRoot "build\central\DistControl.Updater.exe"),
     (Join-Path $SourceRoot "dkcl64.exe"),
@@ -1827,6 +1827,7 @@ catch {
 
 Copy-RequiredFile (Join-Path $ReleaseDir "DistControl.exe") (Join-Path $InstallDir "DistControl.exe")
 Copy-RequiredFile (Join-Path $ReleaseDir "DistControl.Admin.exe") (Join-Path $InstallDir "DistControl.Admin.exe")
+Copy-RequiredFile (Join-Path $SourceRoot "build\central\DistControl.CentralAdmin.exe") (Join-Path $InstallDir "DistControl.CentralAdmin.exe")
 if ($LocalOnlyMode) {
     foreach ($centralFile in @("DistControl.Agent.exe", "DistControl.Updater.exe", "agent.json", "update-result.json")) {
         $centralPath = Join-Path $InstallDir $centralFile
