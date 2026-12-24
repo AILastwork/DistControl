@@ -26,6 +26,7 @@ namespace DistControl.CentralAdmin
     public sealed class AdminSettings
     {
         public string ServerUrl = "http://127.0.0.1:8765";
+        public string ServerAddressFile = "";
         public Dictionary<string, List<GridColumnLayout>> GridLayouts = new Dictionary<string, List<GridColumnLayout>>();
     }
 
@@ -382,7 +383,7 @@ namespace DistControl.CentralAdmin
             connectButton.Click += async delegate { await ConnectAsync(); };
             connection.Controls.Add(connectButton, 3, 0);
             connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
-            Button publish = new Button { Text = "Адрес в DFS…", Dock = DockStyle.Fill };
+            Button publish = new Button { Text = "Файл адресов…", Dock = DockStyle.Fill };
             publish.Click += async delegate { await PublishAddressAsync(); };
             connection.Controls.Add(publish, 4, 0);
             root.Controls.Add(connection, 0, 0);
@@ -427,6 +428,8 @@ namespace DistControl.CentralAdmin
             sessionsPage.Controls.Add(sessionsGrid);
             sessionsPage.Controls.Add(sessionStatus);
             var actions = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden };
+            var scope = actions.Items.Add("Профили ПК…");
+            scope.Click += delegate { ChooseJournalProfiles(); };
             actions.Items.Add("Продлить на…", null, async delegate { await ChangePeriodAsync(true); });
             actions.Items.Add("Задать остаток…", null, async delegate { await ChangePeriodAsync(false); });
             sessionsPage.Controls.Add(actions);
@@ -466,6 +469,7 @@ namespace DistControl.CentralAdmin
             schedule.Click += async delegate { await EditBackupScheduleAsync(); };
             settings.Controls.Add(schedule);
             tabs.TabPages.Add(settings);
+            tabs.TabPages.Add(BuildServerPage());
             tabs.Selected += async delegate
             {
                 countdown.Enabled = tabs.SelectedTab == sessionsPage;
@@ -504,12 +508,13 @@ namespace DistControl.CentralAdmin
             refresh.Click += async delegate { await RefreshClientsWithFeedbackAsync(); };
             edit.Click += async delegate { await EditPolicyAsync(); };
             import.Click += async delegate { await ImportPolicyAsync(); };
-            logs.Click += async delegate { await RefreshLogsAsync(); };
+            logs.Click += async delegate { await RefreshLogsAsync(true); };
             disconnect.Click += async delegate { await ForceDisconnectAsync(); };
             delete.Click += async delegate { await DeleteClientAsync(); };
             tools.Items.Add(refresh);
             tools.Items.Add(new ToolStripSeparator());
             tools.Items.Add(edit);
+            tools.Items.Add("Найти пользователя…", null, delegate { ProfilePicker.Show(this, "", serverText.Text.Trim()); });
             tools.Items.Add(import);
             var history = new ToolStripButton("История доступов");
             history.Click += async delegate { await ImportPolicyAsync(true); };
@@ -543,7 +548,7 @@ namespace DistControl.CentralAdmin
             tools.Items.Add(reject);
             tools.Items.Add(new ToolStripSeparator());
             tools.Items.Add(clear);
-            enrollmentsGrid.MultiSelect = true;
+            AddMarks(enrollmentsGrid, checkedRequests);
             page.Controls.Add(enrollmentsGrid);
             page.Controls.Add(tools);
             return page;
@@ -554,9 +559,10 @@ namespace DistControl.CentralAdmin
             TabPage page = new TabPage("Журнал токенов");
             logsPage = page;
             ToolStrip tools = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
-            ToolStripButton refresh = new ToolStripButton("Обновить журнал выбранного компьютера");
+            ToolStripButton refresh = new ToolStripButton("Загрузить журнал");
             refresh.Click += async delegate { await RefreshLogsAsync(); };
             tools.Items.Add(refresh);
+            tools.Items.Add("Профили ПК…", null, delegate { ChooseJournalProfiles(); });
             page.Controls.Add(logsGrid);
             page.Controls.Add(tools);
             return page;
@@ -676,10 +682,10 @@ namespace DistControl.CentralAdmin
             updateSummaryLabel.Text = "Компьютеры ещё не загружены";
             tools.Items.Add(refresh);
             tools.Items.Add(new ToolStripSeparator());
-            tools.Items.Add(new ToolStripLabel("Выберите одну или несколько строк для назначения обновления"));
+            tools.Items.Add(new ToolStripLabel("Отметьте галочками профили для обновления"));
             tools.Items.Add(updateSummaryLabel);
 
-            updateClientsGrid.MultiSelect = true;
+            AddMarks(updateClientsGrid, checkedUpdates);
             root.Controls.Add(panel, 0, 0);
             root.Controls.Add(tools, 0, 1);
             root.Controls.Add(updateClientsGrid, 0, 2);
@@ -699,14 +705,30 @@ namespace DistControl.CentralAdmin
             return page;
         }
 
-        private const string AddressFile = @"\\dfs\fs\IT\soft\DistKontrol\ServerConfig\server-url.txt";
+
+        private string serverAddressFile = ServerAddresses.DefaultFile;
 
         private async Task PublishAddressAsync()
         {
             try
             {
-                SetBusy(true, "Чтение списка серверов из DFS…");
-                string original = await Task.Run(() => ServerAddresses.Read(AddressFile));
+                string addressFile;
+                using (var pathDialog = new Form { Text = "Файл адресов сервера", ClientSize = new Size(630, 108),
+                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                    MinimizeBox = false, MaximizeBox = false })
+                {
+                    var path = new TextBox { Left = 12, Top = 38, Width = 606, Text = serverAddressFile };
+                    var open = new Button { Left = 405, Top = 73, Width = 100, Text = "Открыть", DialogResult = DialogResult.OK };
+                    var cancel = new Button { Left = 515, Top = 73, Width = 100, Text = "Отмена", DialogResult = DialogResult.Cancel };
+                    pathDialog.Controls.AddRange(new Control[] { new Label { Left = 12, Top = 10, Width = 606,
+                        Text = "Укажите путь, который читают агенты. Поддерживаются DFS и другие общие папки." }, path, open, cancel });
+                    pathDialog.AcceptButton = open;
+                    pathDialog.CancelButton = cancel;
+                    if (pathDialog.ShowDialog(this) != DialogResult.OK) return;
+                    addressFile = ServerAddresses.ResolvePath(path.Text);
+                }
+                SetBusy(true, "Чтение списка серверов из файла…");
+                string original = await Task.Run(() => ServerAddresses.Read(addressFile));
                 string address;
                 string[] addresses;
                 using (var form = new Form { Text = "Адреса серверов в DFS", ClientSize = new Size(520, 275),
@@ -727,7 +749,7 @@ namespace DistControl.CentralAdmin
                 }
                 if (Encoding.UTF8.GetByteCount(address) > 2048) throw new InvalidDataException("Список больше 2048 байт.");
                 if (MessageBox.Show(this, "Опубликовать список для зарегистрированных агентов?\r\n" + address +
-                    "\r\n" + AddressFile, "Публикация в DFS", MessageBoxButtons.YesNo,
+                    "\r\n" + addressFile, "Публикация в DFS", MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
                 SetBusy(true, "Проверка серверов и запись в DFS…");
                 await Task.Run(delegate
@@ -740,17 +762,19 @@ namespace DistControl.CentralAdmin
                             throw new InvalidDataException("Сервер не вернул список компьютеров.");
                     }, errors.Add);
                     if (verified == null) throw new InvalidDataException(String.Join(Environment.NewLine, errors));
-                    if (ServerAddresses.Read(AddressFile) != original)
+                    if (ServerAddresses.Read(addressFile) != original)
                         throw new IOException("Адреса в DFS изменились. Откройте список заново.");
-                    string temp = AddressFile + "." + Guid.NewGuid().ToString("N");
+                    string temp = addressFile + "." + Guid.NewGuid().ToString("N");
                     try
                     {
                         File.WriteAllText(temp, address, new UTF8Encoding(false));
-                        if (File.Exists(AddressFile)) File.Replace(temp, AddressFile, null);
-                        else File.Move(temp, AddressFile);
+                        if (File.Exists(addressFile)) File.Replace(temp, addressFile, null);
+                        else File.Move(temp, addressFile);
                     }
                     finally { if (File.Exists(temp)) File.Delete(temp); }
                 });
+                serverAddressFile = addressFile;
+                SaveSettings();
                 SetOperationResult("Список опубликован в DFS. Агенты проверят регистрацию при опросе.");
             }
             catch (Exception error) { ShowError(error); }
@@ -908,6 +932,7 @@ namespace DistControl.CentralAdmin
                         session.HubId, session.UsbPort, session.TimerLimitMinutes, "", session.Vpn);
                 }
                 foreach (var old in rows.Values) sessionsGrid.Rows.Remove(old);
+                ApplySessionScope();
                 snapshotAge.Restart();
                 RenderCountdown();
                 sessionStatus.Text = "Активны: " + sessions.Count(s => s.Status == "active") + " · Требуют проверки: " + sessions.Count(s => s.Status != "active") + ". Обновлено " + DateTime.Now.ToString("T");
@@ -928,7 +953,17 @@ namespace DistControl.CentralAdmin
             SetBusy(true, "Подключение к серверу…");
             try
             {
-                api = new CentralApi { ServerUrl = serverText.Text.Trim() };
+                var target = new CentralApi { ServerUrl = serverText.Text.Trim() };
+                var loaded = await Task.Run(() => target.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null));
+                if (IsDisposed) return;
+                api = target;
+                clients = loaded ?? new List<ClientSummary>();
+                enrollmentsGrid.DataSource = null;
+                auditGrid.DataSource = null;
+                checkedRequests.Clear();
+                checkedUpdates.Clear();
+                journalProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                logsGrid.DataSource = null;
                 overviewClients.Clear();
                 overviewInfo.Text = "";
                 BindOverview();
@@ -939,7 +974,8 @@ namespace DistControl.CentralAdmin
                 sessionsGrid.Rows.Clear();
                 sessionPoll.Reset();
                 SaveSettings();
-                await RefreshClientsAsync();
+                BindClientsGrid();
+                BindUpdateClientsGrid();
                 if (tabs.SelectedTab == sessionsPage) await RefreshSessionsAsync();
                 if (tabs.SelectedTab == overview) await LoadOverviewAsync();
                 await RefreshEnrollmentsAsync();
@@ -967,7 +1003,9 @@ namespace DistControl.CentralAdmin
         private async Task RefreshClientsAsync()
         {
             RequireApi();
-            List<ClientSummary> loaded = await Task.Run(delegate { return api.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null); });
+            var source = api;
+            List<ClientSummary> loaded = await Task.Run(() => source.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null));
+            if (IsDisposed || source != api) return;
             clients = loaded ?? new List<ClientSummary>();
             BindClientsGrid();
             BindUpdateClientsGrid();
@@ -1046,15 +1084,10 @@ namespace DistControl.CentralAdmin
             try
             {
                 CaptureGridLayout(enrollmentsGrid, "enrollments");
-                HashSet<string> selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                if (enrollmentsGrid.Columns.Contains("Id"))
-                    foreach (DataGridViewRow row in enrollmentsGrid.SelectedRows)
-                        selected.Add(Convert.ToString(row.Cells["Id"].Value));
-
-                List<PendingEnrollmentSummary> requests = await Task.Run(delegate
-                {
-                    return api.Json<List<PendingEnrollmentSummary>>("GET", "/api/v1/admin/enrollments", null);
-                });
+                CentralApi source = api;
+                List<PendingEnrollmentSummary> requests = await Task.Run(() =>
+                    source.Json<List<PendingEnrollmentSummary>>("GET", "/api/v1/admin/enrollments", null));
+                if (IsDisposed || source != api) return;
                 enrollmentsGrid.DataSource = (requests ?? new List<PendingEnrollmentSummary>()).Select(delegate(PendingEnrollmentSummary item)
                 {
                     return new
@@ -1074,11 +1107,10 @@ namespace DistControl.CentralAdmin
                     };
                 }).ToList();
                 FormatGrid(enrollmentsGrid, "enrollments");
+                BindMarks(enrollmentsGrid, checkedRequests);
                 enrollmentsGrid.ClearSelection();
                 foreach (DataGridViewRow row in enrollmentsGrid.Rows)
                 {
-                    string id = Convert.ToString(row.Cells["Id"].Value);
-                    row.Selected = selected.Contains(id);
                     string status = Convert.ToString(row.Cells["Состояние"].Value);
                     if (status.IndexOf("Отклонена", StringComparison.OrdinalIgnoreCase) >= 0)
                         row.DefaultCellStyle.BackColor = Color.MistyRose;
@@ -1093,28 +1125,38 @@ namespace DistControl.CentralAdmin
 
         private async Task DecideEnrollmentsAsync(bool approve)
         {
-            if (!enrollmentsGrid.Columns.Contains("Id") || enrollmentsGrid.SelectedRows.Count == 0)
+            var ids = checkedRequests.ToList();
+            if (api == null || !connectButton.Enabled || ids.Count == 0)
             {
-                MessageBox.Show(this, "Выберите одну или несколько заявок.", "DistControl",
-                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                SetOperationResult("Отметьте галочками одну или несколько заявок.");
                 return;
             }
-            List<string> ids = enrollmentsGrid.SelectedRows.Cast<DataGridViewRow>()
-                .Select(delegate(DataGridViewRow row) { return Convert.ToString(row.Cells["Id"].Value); })
-                .Where(delegate(string id) { return !String.IsNullOrWhiteSpace(id); })
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            CentralApi source = api;
             string action = approve ? "разрешение" : "отклонение";
             SetBusy(true, "Выполняется " + action + " заявок…");
             try
             {
+                var completed = new List<string>();
+                var failed = new List<string>();
                 await Task.Run(delegate
                 {
                     foreach (string id in ids)
-                        api.Json<object>("POST", "/api/v1/admin/enrollments/" + id +
-                            (approve ? "/approve" : "/reject"), null);
+                    {
+                        try
+                        {
+                            source.Json<object>("POST", "/api/v1/admin/enrollments/" + Uri.EscapeDataString(id) +
+                                (approve ? "/approve" : "/reject"), null);
+                            completed.Add(id);
+                        }
+                        catch (Exception error) { failed.Add(error.GetBaseException().Message); }
+                    }
                 });
+                if (IsDisposed || source != api) return;
+                checkedRequests.ExceptWith(completed);
+                BindMarks(enrollmentsGrid, checkedRequests);
                 await RefreshEnrollmentsAsync();
-                SetOperationResult((approve ? "Разрешено заявок: " : "Отклонено заявок: ") + ids.Count + ".");
+                SetOperationResult((approve ? "Разрешено заявок: " : "Отклонено заявок: ") + completed.Count +
+                    (failed.Count == 0 ? "." : ". Ошибок: " + failed.Count + ". " + failed[0]));
             }
             catch (Exception error) { ShowError(error); }
             finally { SetBusy(false, null); }
@@ -1255,13 +1297,15 @@ namespace DistControl.CentralAdmin
         {
             if (refreshingUpdateClients) return;
             refreshingUpdateClients = true;
+            CentralApi source = api;
             try
             {
                 RequireApi();
                 List<ClientSummary> loaded = await Task.Run(delegate
                 {
-                    return api.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null);
+                    return source.Json<List<ClientSummary>>("GET", "/api/v1/admin/clients", null);
                 });
+                if (IsDisposed || source != api) return;
                 clients = loaded ?? new List<ClientSummary>();
                 BindClientsGrid();
                 BindUpdateClientsGrid();
@@ -1272,11 +1316,6 @@ namespace DistControl.CentralAdmin
         private void BindUpdateClientsGrid()
         {
             CaptureGridLayout(updateClientsGrid, "updates");
-            HashSet<string> selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (updateClientsGrid.Columns.Contains("Id"))
-                foreach (DataGridViewRow row in updateClientsGrid.SelectedRows)
-                    selected.Add(Convert.ToString(row.Cells["Id"].Value));
-
             updateClientsGrid.DataSource = clients.Select(delegate(ClientSummary c)
             {
                 return new
@@ -1294,13 +1333,13 @@ namespace DistControl.CentralAdmin
             }).ToList();
             FormatGrid(updateClientsGrid, "updates");
 
+            BindMarks(updateClientsGrid, checkedUpdates);
             updateClientsGrid.ClearSelection();
             foreach (DataGridViewRow row in updateClientsGrid.Rows)
             {
                 string id = Convert.ToString(row.Cells["Id"].Value);
                 ClientSummary client = clients.FirstOrDefault(delegate(ClientSummary c) { return c.Id == id; });
                 if (client == null) continue;
-                row.Selected = selected.Contains(id);
                 if (!String.IsNullOrWhiteSpace(client.LastError) ||
                     (!String.IsNullOrWhiteSpace(client.UpdateStatus) &&
                      client.UpdateStatus.IndexOf("не установлено", StringComparison.OrdinalIgnoreCase) >= 0))
@@ -1355,22 +1394,7 @@ namespace DistControl.CentralAdmin
             SetBusy(true, "Открываем профили пользователей компьютера " + client.MachineName + "…");
             try
             {
-                string adminExe = EditorLocator.FindInstalledEditor();
-                if (FileVersionInfo.GetVersionInfo(adminExe).Comments != "DistControl ProfileSid v1")
-                    throw new InvalidOperationException("Обновите DistControl.Admin.exe вместе с консолью. Нужна поддержка SID профиля.");
-
-                ProcessStartInfo start = new ProcessStartInfo(adminExe,
-                    BuildComputerEditorArguments(client.MachineName, client.ProfileSid));
-                start.UseShellExecute = true;
-                start.WorkingDirectory = Path.GetDirectoryName(adminExe);
-                Process process;
-                try { process = Process.Start(start); }
-                catch (System.ComponentModel.Win32Exception error)
-                {
-                    throw new InvalidOperationException("Не удалось запустить редактор:\r\n" + adminExe +
-                        "\r\n\r\n" + error.Message, error);
-                }
-                if (process == null) throw new InvalidOperationException("Редактор не запущен: " + adminExe);
+                Process process = ProfilePicker.StartEditor(client.MachineName, client.ProfileSid, false);
                 SetBusy(true, "Открыт компьютер " + client.MachineName +
                     ". Изменения сохраняются непосредственно в профиле выбранного пользователя…");
                 using (process)
@@ -1459,15 +1483,6 @@ namespace DistControl.CentralAdmin
                 Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             return directory;
-        }
-
-        private static string BuildComputerEditorArguments(string machineName, string profileSid)
-        {
-            var owner = new System.Security.Principal.SecurityIdentifier(profileSid);
-            if (!owner.IsAccountSid() || String.IsNullOrWhiteSpace(machineName) ||
-                machineName.Any(c => !Char.IsLetterOrDigit(c) && c != '-' && c != '_' && c != '.'))
-                throw new InvalidDataException("Не удалось подтвердить компьютер и SID профиля.");
-            return "--computer \"" + machineName + "\" --target-user \"" + owner.Value + "\"";
         }
 
         private static void TryDeletePolicyEditSession(string directory)
@@ -1688,26 +1703,31 @@ namespace DistControl.CentralAdmin
             finally { SetBusy(false, null); }
         }
 
-        private async Task RefreshLogsAsync()
+        private async Task RefreshLogsAsync(bool selectedComputer = false)
         {
-            RequireApi();
-            ClientSummary client = SelectedClient();
-            if (client == null) return;
-            SetBusy(true, "Формируем журнал использования токенов на " + client.MachineName + "…");
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+            var source = api;
+            var scope = journalProfiles;
+            var targets = selectedComputer ? new[] { SelectedClient() }.Where(c => c != null).ToArray() :
+                clients.Where(c => InJournalScope(c.Id)).ToArray();
+            if (targets.Length == 0) return;
+            SetBusy(true, "Формируем журнал использования токенов…");
             try
             {
                 CaptureGridLayout(logsGrid, "logs");
-                List<CentralLogRecord> records = await Task.Run(delegate
+                var sessions = await Task.Run(delegate
                 {
-                    return api.Json<List<CentralLogRecord>>("GET",
-                        "/api/v1/admin/logs?clientId=" + Uri.EscapeDataString(client.Id) + "&limit=5000", null);
-                });
-                List<TokenSession> sessions = await Task.Run(delegate
-                {
-                    List<TokenSession> built = BuildTokenSessions(records ?? new List<CentralLogRecord>(), client.MachineName);
+                    var built = new List<TokenSession>();
+                    foreach (var client in targets)
+                    {
+                        var records = source.Json<List<CentralLogRecord>>("GET",
+                            "/api/v1/admin/logs?clientId=" + Uri.EscapeDataString(client.Id) + "&limit=5000", null);
+                        built.AddRange(BuildTokenSessions(records ?? new List<CentralLogRecord>(), client.MachineName));
+                    }
                     ResolveEmployeeNames(built);
-                    return built;
+                    return built.OrderByDescending(session => session.Connected).ToList();
                 });
+                if (IsDisposed || source != api || scope != journalProfiles) return;
                 logsGrid.DataSource = sessions.Select(delegate(TokenSession session)
                 {
                     return new
@@ -2016,6 +2036,7 @@ namespace DistControl.CentralAdmin
         private async Task AssignUpdateAsync()
         {
             RequireApi();
+            CentralApi source = api;
             List<ClientSummary> selectedClients = SelectedUpdateClients();
             if (selectedClients.Count == 0) return;
             string version = updateVersion.Text.Trim();
@@ -2031,7 +2052,7 @@ namespace DistControl.CentralAdmin
                 await Task.Run(delegate
                 {
                     foreach (ClientSummary client in selectedClients)
-                        api.Json<object>("POST", "/api/v1/admin/clients/" + client.Id + "/update", request);
+                        source.Json<object>("POST", "/api/v1/admin/clients/" + client.Id + "/update", request);
                 });
                 await RefreshUpdateClientsAsync();
                 SetOperationResult("Обновление " + version + " назначено компьютерам: " + selectedClients.Count +
@@ -2043,16 +2064,9 @@ namespace DistControl.CentralAdmin
 
         private List<ClientSummary> SelectedUpdateClients()
         {
-            List<ClientSummary> result = new List<ClientSummary>();
-            if (!updateClientsGrid.Columns.Contains("Id")) return result;
-            foreach (DataGridViewRow row in updateClientsGrid.SelectedRows)
-            {
-                string id = Convert.ToString(row.Cells["Id"].Value);
-                ClientSummary client = clients.FirstOrDefault(delegate(ClientSummary c) { return c.Id == id; });
-                if (client != null && !result.Any(delegate(ClientSummary c) { return c.Id == client.Id; })) result.Add(client);
-            }
+            List<ClientSummary> result = clients.Where(c => checkedUpdates.Contains(c.Id)).ToList();
             if (result.Count == 0)
-                MessageBox.Show(this, "Выберите один или несколько компьютеров в таблице на вкладке «Обновления».",
+                MessageBox.Show(this, "Отметьте галочками компьютеры на вкладке «Обновления».",
                     "DistControl", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return result;
         }
@@ -2080,6 +2094,7 @@ namespace DistControl.CentralAdmin
                 AdminSettings settings = json.Deserialize<AdminSettings>(File.ReadAllText(path, Encoding.UTF8));
                 if (settings == null) return;
                 serverText.Text = settings.ServerUrl;
+                serverAddressFile = ServerAddresses.ResolvePath(settings.ServerAddressFile);
                 gridLayouts = settings.GridLayouts ?? new Dictionary<string, List<GridColumnLayout>>();
             }
             catch { }
@@ -2096,6 +2111,7 @@ namespace DistControl.CentralAdmin
             AdminSettings settings = new AdminSettings
             {
                 ServerUrl = serverText.Text.Trim(),
+                ServerAddressFile = serverAddressFile,
                 GridLayouts = gridLayouts
             };
             File.WriteAllText(settingsPath, json.Serialize(settings), Encoding.UTF8);
@@ -2133,6 +2149,11 @@ namespace DistControl.CentralAdmin
             if (grid.Columns.Contains("Id")) grid.Columns["Id"].Visible = false;
             foreach (DataGridViewColumn column in grid.Columns)
             {
+                if (column.Name == MarkColumn)
+                {
+                    column.SortMode = DataGridViewColumnSortMode.NotSortable;
+                    continue;
+                }
                 column.SortMode = DataGridViewColumnSortMode.Automatic;
                 column.Resizable = DataGridViewTriState.True;
                 column.AutoSizeMode = DataGridViewAutoSizeColumnMode.None;
@@ -2311,10 +2332,26 @@ namespace DistControl.CentralAdmin
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length > 0 && args[0] == "--find-profile")
+            {
+                var settings = new AdminSettings();
+                try
+                {
+                    string root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                    string path = Path.Combine(root, "DistControlCentralAdmin", "settings.json");
+                    if (File.Exists(path))
+                        settings = new JavaScriptSerializer().Deserialize<AdminSettings>(File.ReadAllText(path, Encoding.UTF8)) ?? settings;
+                }
+                catch (IOException) { }
+                catch (ArgumentException) { }
+                catch (InvalidOperationException) { }
+                ProfilePicker.Show(null, args.Length > 1 ? args[1] : "", settings.ServerUrl);
+                return;
+            }
             Application.Run(new MainForm());
         }
     }

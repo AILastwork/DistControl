@@ -23,6 +23,7 @@
     <!-- User-visible entries belong to each profile. This is the shared GPO bootstrap. -->
     <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
     <Property Id="DISTCONTROLTARGETUSERSID" Secure="yes" />
+    <Property Id="DISTCONTROLSERVERURL" Secure="yes" />
     <Property Id="DISTCONTROLCLIENTREMOVED" Secure="yes" />
     <Property Id="DISTCONTROLENSUREUSER" Secure="yes" />
 
@@ -45,7 +46,7 @@
     <CustomAction
         Id="RunDistControlSetup"
         FileKey="DistControlSetupExe"
-        ExeCommand="--msi-silent --target-user-sid &quot;[DISTCONTROLTARGETUSERSID]&quot; --ensure-user &quot;[DISTCONTROLENSUREUSER]&quot;"
+        ExeCommand="--msi-silent --target-user-sid &quot;[DISTCONTROLTARGETUSERSID]&quot; --ensure-user &quot;[DISTCONTROLENSUREUSER]&quot; --server-url &quot;[DISTCONTROLSERVERURL]&quot;"
         Execute="deferred"
         Impersonate="no"
         Return="check" />

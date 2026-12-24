@@ -14,6 +14,7 @@ namespace DistControl.CentralAdmin
     {
         private sealed class HistoryRow
         {
+            public string ClientId;
             public DateTime LocalDate;
             public string[] Values;
         }
@@ -74,7 +75,7 @@ namespace DistControl.CentralAdmin
                 }
             };
             bar.Controls.AddRange(new Control[] { load, new Label { Text = "Поиск", AutoSize = true }, historySearch,
-                new Label { Text = "С (местн.)", AutoSize = true }, historyFrom, new Label { Text = "по", AutoSize = true }, historyTo, export });
+                new Label { Text = "С (местн.)", AutoSize = true }, historyFrom, new Label { Text = "по", AutoSize = true }, historyTo, export, JournalFilterButton() });
             page.Controls.Add(historyGrid);
             page.Controls.Add(bar);
             return page;
@@ -86,6 +87,7 @@ namespace DistControl.CentralAdmin
             string search = historySearch.Text.Trim();
             foreach (var row in historyRows)
             {
+                if (!InJournalScope(row.ClientId)) continue;
                 if (historyFrom.Checked && row.LocalDate < historyFrom.Value.Date) continue;
                 if (historyTo.Checked && row.LocalDate > historyTo.Value.Date) continue;
                 if (search.Length > 0 && !String.Equals(row.Values[4] + "." + row.Values[5], search, StringComparison.OrdinalIgnoreCase) && !row.Values.Any(v => (v ?? "").IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
@@ -116,7 +118,7 @@ namespace DistControl.CentralAdmin
                 if (!names.ContainsKey(login)) names[login] = login.Length == 0 ? "" : ResolveEmployeeName(login);
                 var begin = DateTimeOffset.Parse(start.EventUtc, CultureInfo.InvariantCulture);
                 var end = stop == null ? begin : DateTimeOffset.Parse(stop.EventUtc, CultureInfo.InvariantCulture);
-                rows.Add(new HistoryRow { LocalDate = begin.LocalDateTime.Date, Values = new[] {
+                rows.Add(new HistoryRow { ClientId = start.ClientId, LocalDate = begin.LocalDateTime.Date, Values = new[] {
                     names[login], login, profile == null ? start.ClientId : profile.MachineName,
                     String.IsNullOrEmpty(start.Nickname) ? start.Model : start.Nickname, start.HubId, start.UsbPort.ToString(),
                     begin.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss"), stop == null ? "" : end.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss"),

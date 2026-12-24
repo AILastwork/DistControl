@@ -4,6 +4,11 @@ $root = (Resolve-Path "$PSScriptRoot\..").Path
 $compiler = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $temp = [IO.Directory]::CreateDirectory((Join-Path $env:TEMP ([guid]::NewGuid().ToString()))).FullName
 try {
+    $tokens = $null
+    $parseErrors = $null
+    [void][Management.Automation.Language.Parser]::ParseFile(
+        "$root\src\DistControl.CentralAdmin\RemoteClient.ps1", [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors) { throw ($parseErrors -join " ") }
     $setup = "$root\installer\SetupBootstrapper.cs"
     $defaults = "$temp\SetupDefaults.cs"
     [IO.File]::WriteAllText($defaults, 'internal static class SetupDefaults {public const string ServerUrl = ""; public const string UsageStateDirectory = "";}')

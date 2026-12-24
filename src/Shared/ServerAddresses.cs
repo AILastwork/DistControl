@@ -7,6 +7,21 @@ namespace DistControl
 {
     internal static class ServerAddresses
     {
+        internal const string DefaultFile = @"\\dfs\fs\IT\soft\DistKontrol\ServerConfig\server-url.txt";
+
+        internal static string ResolvePath(string path)
+        {
+            if (String.IsNullOrWhiteSpace(path)) return DefaultFile;
+            path = path.Trim();
+            string[] parts = path.StartsWith(@"\\", StringComparison.Ordinal) ? path.Substring(2).Split('\\') : new string[0];
+            bool drivePath = path.Length > 3 && Char.IsLetter(path[0]) && path[1] == ':' && path[2] == '\\';
+            bool uncPath = parts.Length >= 3 && Array.TrueForAll(parts, part => part.Length != 0 && part != "." && part != "..");
+            if ((!drivePath && !uncPath) || path.IndexOfAny(new[] { '/', '*', '?', '"', '<', '>', '|', '\r', '\n' }) >= 0 ||
+                path.IndexOf(':', drivePath ? 2 : 0) >= 0 || path.EndsWith("\\", StringComparison.Ordinal))
+                throw new InvalidDataException("Укажите полный путь к файлу. Для общей настройки используйте UNC-путь.");
+            return path;
+        }
+
         internal static string Read(string path)
         {
             try

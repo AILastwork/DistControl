@@ -1225,6 +1225,7 @@ function Initialize-CentralAgentConfig {
         InstallationId = $installationId
         ProfileSid = $EffectiveTargetUserSid
         ServerUrl = $serverUrl
+        ServerAddressFile = if ($env:DISTCONTROL_SERVER_ADDRESS_FILE) { $env:DISTCONTROL_SERVER_ADDRESS_FILE } elseif ($existing) { [string]$existing.ServerAddressFile } else { "" }
         ClientId = $clientId
         ProtectedClientToken = $protectedToken
         ProtectedEnrollmentRequestToken = $protectedEnrollmentRequestToken

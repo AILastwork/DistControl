@@ -593,6 +593,17 @@ internal static class SetupBootstrapper
         string account = owner.Translate(typeof(NTAccount)).Value;
         UserInstallContext installContext = ResolveUserInstallContext(account);
         if (installContext.Sid != owner.Value) throw new InvalidOperationException("SID профиля не совпадает.");
+        string serverUrl = CommandLineValue("--server-url").Trim();
+        if (!String.IsNullOrEmpty(serverUrl))
+        {
+            Uri endpoint;
+            if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out endpoint) ||
+                (endpoint.Scheme != Uri.UriSchemeHttp && endpoint.Scheme != Uri.UriSchemeHttps) ||
+                endpoint.UserInfo.Length != 0 || endpoint.AbsolutePath != "/" ||
+                endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0 || endpoint.IsLoopback)
+                throw new InvalidOperationException("DISTCONTROLSERVERURL должен быть сетевым адресом сервера.");
+            serverUrl = endpoint.GetLeftPart(UriPartial.Authority);
+        }
         return new ServiceCredentials
         {
             Account = account,
@@ -604,7 +615,7 @@ internal static class SetupBootstrapper
             RoamingAppDataDirectory = installContext.RoamingAppDataDirectory,
             StartMenuDirectory = installContext.StartMenuDirectory,
             DesktopDirectory = installContext.DesktopDirectory,
-            ServerUrl = DefaultServerUrlValue()
+            ServerUrl = String.IsNullOrEmpty(serverUrl) ? DefaultServerUrlValue() : serverUrl
         };
     }
 

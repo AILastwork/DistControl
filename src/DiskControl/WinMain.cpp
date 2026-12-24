@@ -9,6 +9,7 @@
 
 #include <exception>
 #include <filesystem>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <sstream>
@@ -34,6 +35,7 @@ constexpr const wchar_t* kClientWindowClass = L"DistControlMainWindow";
 struct CommandLineOptions {
     std::wstring policyPath;
     std::wstring computerName;
+    bool addVpn = false;
     bool syncUsage = false;
     std::wstring sharedUsagePath;
     std::wstring localUsagePath;
@@ -236,6 +238,9 @@ CommandLineOptions parseCommandLine() {
         else if (arg == L"--target-user" && i + 1 < argc) {
             options.targetUser = argv[++i];
         }
+        else if (arg == L"--add-vpn") {
+            options.addVpn = true;
+        }
         else if (arg == L"--computer" && i + 1 < argc) {
             options.computerName = argv[++i];
         }
@@ -274,7 +279,7 @@ int runApplication(HINSTANCE instance, int showCommand) {
         try {
             const std::wstring result = DeviceAccessService().forceDisconnectLocalTokens(options.targetUser);
             if (!options.resultPath.empty()) {
-                std::ofstream output(options.resultPath, std::ios::binary | std::ios::trunc);
+                std::ofstream output(std::filesystem::path(options.resultPath), std::ios::binary | std::ios::trunc);
                 output << wideToUtf8(result);
             }
             appendStartupLog(L"Центральная команда отключения выполнена. " + result);
@@ -283,7 +288,7 @@ int runApplication(HINSTANCE instance, int showCommand) {
         catch (const std::exception& error) {
             const std::wstring result = L"Не удалось принудительно отключить токены. " + widenAscii(error.what());
             if (!options.resultPath.empty()) {
-                std::ofstream output(options.resultPath, std::ios::binary | std::ios::trunc);
+                std::ofstream output(std::filesystem::path(options.resultPath), std::ios::binary | std::ios::trunc);
                 output << wideToUtf8(result);
             }
             appendStartupLog(result);
@@ -333,6 +338,9 @@ int runApplication(HINSTANCE instance, int showCommand) {
     if (!options.computerName.empty()) {
         window.setPolicyEditContext(options.computerName, options.targetUser);
     }
+#ifdef DISKCONTROL_ADMIN
+    if (options.addVpn) return window.createVpnForBoundProfile();
+#endif
     if (!window.create(instance, showCommand)) {
         AuditLogger::trace(startupOperation,
             L"Главное окно создать не удалось. GetLastError=" + std::to_wstring(GetLastError()) + L".");

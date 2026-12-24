@@ -41,17 +41,17 @@ if ($summary.BeforeCount -ne 24 -or $summary.AfterCount -ne 165 -or
 }
 
 $createSession = $formType.GetMethod("CreatePolicyEditSessionDirectory", $flags)
-$buildEditorArguments = $formType.GetMethod("BuildComputerEditorArguments", $flags)
+$buildEditorArguments = $assembly.GetType("DistControl.CentralAdmin.ProfilePicker", $true).GetMethod("EditorArguments", $flags)
 $editorArguments = $buildEditorArguments.Invoke($null, @(
     [string]'WRK-380',
-    [string]'S-1-5-21-10-20-30-1002'))
+    [string]'S-1-5-21-10-20-30-1002', [bool]$false))
 if ($editorArguments -notmatch '--computer "WRK-380"' -or
     $editorArguments -notmatch '--target-user "S-1-5-21-10-20-30-1002"' -or
     $editorArguments -match '--policy') {
     throw "Selected computer context was not passed to the policy editor."
 }
 $rejected = $false
-try { $buildEditorArguments.Invoke($null, @('WRK-380','OSNOVA\o.ponomarenko')) }
+try { $buildEditorArguments.Invoke($null, @('WRK-380','OSNOVA\o.ponomarenko',[bool]$false)) }
 catch { $rejected = $true }
 if (!$rejected) { throw 'A login was accepted in place of a verified SID.' }
 $settingsRoot = Join-Path $env:TEMP ("DistControl-policy-session-test-" + [Guid]::NewGuid().ToString("N"))

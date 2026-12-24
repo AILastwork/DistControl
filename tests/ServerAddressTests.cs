@@ -9,6 +9,17 @@ internal static class ServerAddressTests
         var path = Path.GetTempFileName();
         try
         {
+            if (ServerAddresses.ResolvePath("") != ServerAddresses.DefaultFile ||
+                ServerAddresses.ResolvePath(@"\\domain\it\DistControl\server-url.txt") != @"\\domain\it\DistControl\server-url.txt" ||
+                ServerAddresses.ResolvePath(@"D:\DistControl\servers.txt") != @"D:\DistControl\servers.txt")
+                throw new Exception("source path");
+            foreach (string invalid in new[] { "server-url.txt", "https://server/servers.txt", @"\\?\C:\servers.txt", @"\\server\share" })
+            {
+                bool rejected = false;
+                try { ServerAddresses.ResolvePath(invalid); }
+                catch (InvalidDataException) { rejected = true; }
+                if (!rejected) throw new Exception("relative or invalid source path accepted");
+            }
             File.WriteAllText(path, " http://a:8765/\r\ninvalid\nHTTP://A:8765\n\nhttps://b\nhttps://c");
             int errors = 0, calls = 0;
             Action<string> log = message => ++errors;

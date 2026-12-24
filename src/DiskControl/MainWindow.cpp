@@ -65,6 +65,7 @@ constexpr int IDC_SAVE_POLICY = 1015;
 constexpr int IDC_UPDATE_NICKNAMES = 1099;
 constexpr int IDC_COMPUTER = 1018;
 constexpr int IDC_LOAD_COMPUTER = 1019;
+constexpr int IDC_FIND_PROFILE = 1032;
 constexpr int IDC_AVAILABLE_LIST = 1020;
 constexpr int IDC_VPN_MAPPINGS = 1022;
 constexpr int IDC_USAGE_REPORT = 1030;
@@ -1945,6 +1946,23 @@ void MainWindow::setPolicyEditContext(std::wstring computerName, std::wstring us
     externalUserName_ = account;
 }
 
+int MainWindow::createVpnForBoundProfile() {
+    if (!externalPolicyEdit_ || profileUsers_.size() != 1) return 1;
+    const auto& target = profileUsers_.front();
+    VpnBulkDialogData data;
+    data.userName = target.accountName;
+    data.computer = externalComputerName_;
+    data.book = target.phonebookPath;
+    data.windowsProfiles = VpnManager::installedProfiles(data.book, allUsersPhonebookPathForComputer(data.computer));
+    const auto result = DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_VPN_CREATE),
+        nullptr, createVpnDialogProc, reinterpret_cast<LPARAM>(&data));
+    if (result == IDOK) {
+        MessageBoxW(nullptr, L"Подключение сохранено в Windows. Назначьте его токену через «Токены → VPN».",
+            L"DistControl Admin", MB_OK | MB_ICONINFORMATION);
+    }
+    return result == -1 ? 1 : 0;
+}
+
 bool MainWindow::create(HINSTANCE instance, int showCommand) {
     instance_ = instance;
 
@@ -2326,6 +2344,32 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         case IDC_EXPORT:
             exportExcel();
             return 0;
+        case IDC_FIND_PROFILE:
+            if (kAdminBuild) {
+                wchar_t path[32768]{};
+                const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
+                if (length == 0 || length >= std::size(path)) return 0;
+                std::wstring exe(path, length);
+                exe.resize(exe.find_last_of(L'\\') + 1);
+                exe += L"DistControl.CentralAdmin.exe";
+                std::wstring search = trim(getControlText(assignUserEdit_));
+                // The query is a single argument, including domain separators and any literal quotes.
+                std::wstring args = L"--find-profile \"";
+                size_t slashes = 0;
+                for (wchar_t ch : search) {
+                    if (ch == L'\\') { ++slashes; continue; }
+                    args.append(ch == L'"' ? slashes * 2 + 1 : slashes, L'\\');
+                    args.push_back(ch);
+                    slashes = 0;
+                }
+                args.append(slashes * 2, L'\\');
+                args.push_back(L'"');
+                if (reinterpret_cast<INT_PTR>(ShellExecuteW(hwnd_, L"open", exe.c_str(), args.c_str(),
+                        nullptr, SW_SHOWNORMAL)) <= 32)
+                    MessageBoxW(hwnd_, L"Рядом с редактором требуется DistControl.CentralAdmin.exe из комплекта консоли.",
+                        L"DistControl Admin", MB_OK | MB_ICONERROR);
+            }
+            break;
         case IDC_VPN_MAPPINGS:
             manageVpnMappings();
             return 0;
@@ -2521,6 +2565,10 @@ void MainWindow::createControls() {
         hwnd_, controlId(IDC_EXPORT_JSON), instance_, nullptr);
     vpnMappingsButton_ = CreateWindowW(L"BUTTON", L"Токены → VPN", adminActionStyle,
         0, 0, 0, 0, hwnd_, controlId(IDC_VPN_MAPPINGS), instance_, nullptr);
+    if (kAdminBuild) {
+        adSearchButton_ = CreateWindowW(L"BUTTON", L"Поиск в АД / другой ПК…", adminActionStyle,
+            0, 0, 0, 0, hwnd_, controlId(IDC_FIND_PROFILE), instance_, nullptr);
+    }
     usageReportButton_ = CreateWindowW(L"BUTTON", L"Отчёт по использованию…", adminActionStyle,
         0, 0, 0, 0, hwnd_, controlId(IDC_USAGE_REPORT), instance_, nullptr);
     statusLabel_ = CreateWindowW(L"STATIC", L"Готово.", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP,
@@ -2541,7 +2589,8 @@ void MainWindow::createControls() {
         EnableWindow(openPolicyButton_, FALSE);
     }
     else if (kAdminBuild) {
-        loadProfilesForComputer(currentComputerName());
+        activeAdminComputer_ = currentComputerName();
+        loadProfilesForComputer(activeAdminComputer_);
     }
 
     createFonts();
@@ -2822,7 +2871,8 @@ void MainWindow::layoutControls() {
         MoveWindow(assignUserLabel_, rowX, userTop + 7, labelWidth, 20, TRUE);
         rowX += labelWidth + gap;
         MoveWindow(assignUserEdit_, rowX, userTop, userWidth, 180, TRUE);
-        MoveWindow(updateNicknamesButton_, rowX + userWidth + gap, userTop, 230, buttonHeight, TRUE);
+        MoveWindow(adSearchButton_, rowX + userWidth + gap, userTop, 188, buttonHeight, TRUE);
+        MoveWindow(updateNicknamesButton_, rowX + userWidth + 188 + gap * 2, userTop, 230, buttonHeight, TRUE);
 
         int x = margin;
         MoveWindow(refreshButton_, x, buttonTop, buttonWidth, buttonHeight, TRUE);
@@ -4345,6 +4395,11 @@ void MainWindow::loadProfilesAndPolicyFromComputer() {
                     break;
                 }
             }
+            if (!selected && !requestedUser.empty()) {
+                errorText = L"На выбранном компьютере нет профиля «" + requestedUser +
+                    L"». Выберите нужного пользователя или оставьте поле пустым для выбора из профилей.";
+                throw std::runtime_error("profile mismatch");
+            }
             if (!selected) {
                 const auto found = std::find_if(profiles.begin(), profiles.end(),
                     [](const UserProfileEntry& profile) {
@@ -4419,12 +4474,15 @@ void MainWindow::finishComputerLoad() {
     setMainControlsEnabled(true);
 
     if (!errorText.empty()) {
+        if (!activeAdminComputer_.empty()) SetWindowTextW(computerEdit_, activeAdminComputer_.c_str());
+        if (!loadedPolicyUser_.empty()) SetWindowTextW(assignUserEdit_, loadedPolicyUser_.c_str());
         updateStatus(errorText.c_str());
         MessageBoxW(hwnd_, errorText.c_str(), L"DistControl Admin", MB_ICONERROR | MB_OK);
         return;
     }
 
     PolicyManager::setConfigPathOverride(policyPath);
+    activeAdminComputer_ = computerName;
     invalidateAdminAccessState();
 
     profileUsers_ = std::move(profiles);

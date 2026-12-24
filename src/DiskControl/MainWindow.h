@@ -23,6 +23,7 @@ struct UserProfileEntry {
 
 class MainWindow {
 public:
+    int createVpnForBoundProfile();
     void setPolicyEditContext(std::wstring computerName, std::wstring userName);
     bool create(HINSTANCE instance, int showCommand);
 
@@ -132,6 +133,7 @@ private:
     HWND sortAlphabeticallyButton_ = nullptr;
     HWND diagnosticsButton_ = nullptr;
     HWND assignUserLabel_ = nullptr;
+    HWND adSearchButton_ = nullptr;
     HWND assignUserEdit_ = nullptr;
     HWND computerLabel_ = nullptr;
     HWND computerEdit_ = nullptr;
@@ -227,6 +229,7 @@ private:
     bool adminAccessDirty_ = false;
     bool suppressAdminUserChange_ = false;
     bool externalPolicyEdit_ = false;
+    std::wstring activeAdminComputer_;
     std::wstring externalComputerName_;
     std::wstring externalUserName_;
     int sortColumn_ = 0;

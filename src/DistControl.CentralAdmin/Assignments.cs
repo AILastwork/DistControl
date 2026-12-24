@@ -19,6 +19,15 @@ namespace DistControl.CentralAdmin
             var tools = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
             var load = new Button { Text = "Обновить", AutoSize = true };
             var vpn = new Button { Text = "Изменить VPN…", AutoSize = true };
+            var addVpn = new Button { Text = "Добавить VPN Windows…", AutoSize = true };
+            addVpn.Click += delegate
+            {
+                var item = tokenGrid.CurrentRow == null ? null : tokenGrid.CurrentRow.Tag as TokenAssignment;
+                var client = item == null ? null : clients.FirstOrDefault(c => c.Id == item.ClientId);
+                if (client == null) { SetOperationResult("Выберите назначение токена с известным профилем Windows."); return; }
+                try { ProfilePicker.OpenEditor(client.MachineName, client.ProfileSid, true); }
+                catch (Exception error) { ShowError(error); }
+            };
             var history = new Button { Text = "История порта", AutoSize = true };
             foreach (string label in new[] { "Токен", "Модель", "Серийный номер", "Endpoint", "ПК", "Профиль", "Получатели", "VPN" })
                 tokenGrid.Columns.Add(label, label);
@@ -33,6 +42,7 @@ namespace DistControl.CentralAdmin
                 var item = (TokenAssignment)tokenGrid.CurrentRow.Tag;
                 if (String.IsNullOrEmpty(item.Endpoint)) { SetOperationResult("У назначения нет адреса порта."); return; }
                 var source = api;
+                if (source == null) return;
                 try
                 {
                     var profiles = clients.ToDictionary(c => c.Id);
@@ -45,7 +55,7 @@ namespace DistControl.CentralAdmin
                 }
                 catch (Exception error) { ShowError(error); }
             };
-            tools.Controls.AddRange(new Control[] { load, new Label { AutoSize = true, Text = "Поиск" }, tokenSearch, vpn, history });
+            tools.Controls.AddRange(new Control[] { load, new Label { AutoSize = true, Text = "Поиск" }, tokenSearch, vpn, addVpn, history, JournalFilterButton() });
             page.Controls.Add(tokenGrid);
             page.Controls.Add(tools);
             return page;
@@ -57,6 +67,7 @@ namespace DistControl.CentralAdmin
             string query = tokenSearch.Text.Trim();
             foreach (var row in assignments)
             {
+                if (!InJournalScope(row.ClientId)) continue;
                 string[] values = { row.Nickname, row.Model, row.Serial, row.Endpoint, row.Machine, row.Profile, row.Principals, row.Vpn };
                 if (!values.Any(v => (v ?? "").IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
                 tokenGrid.Rows[tokenGrid.Rows.Add(values)].Tag = row;

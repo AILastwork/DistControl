@@ -58,6 +58,39 @@ internal static class ConsoleGrid
         }
     }
 
+    private static void TestCheckedProfiles(string path)
+    {
+        using (var form = (Form)Activator.CreateInstance(Window))
+        {
+            Window.GetField("settingsPath", Instance).SetValue(form, path);
+            var clients = (List<ClientSummary>)Window.GetField("clients", Instance).GetValue(form);
+            var grid = (DataGridView)Window.GetField("updateClientsGrid", Instance).GetValue(form);
+            var marks = (HashSet<string>)Window.GetField("checkedUpdates", Instance).GetValue(form);
+            grid.BindingContext = new BindingContext();
+            clients.Add(new ClientSummary { Id = "alice", MachineName = "PC1", UserName = "alice" });
+            clients.Add(new ClientSummary { Id = "bob", MachineName = "PC1", UserName = "bob" });
+            marks.Add("bob");
+            for (int i = 0; i < 2; i++)
+            {
+                Invoke(form, "BindUpdateClientsGrid");
+                foreach (DataGridViewRow row in grid.Rows)
+                    if (Convert.ToBoolean(row.Cells["DistControlMark"].Value) != (Convert.ToString(row.Cells["Id"].Value) == "bob"))
+                        throw new Exception("The update checkbox followed the row instead of the profile.");
+                var selected = (List<ClientSummary>)Invoke(form, "SelectedUpdateClients");
+                if (selected.Count != 1 || selected[0].Id != "bob") throw new Exception("Wrong target for batch update.");
+                clients.Reverse();
+            }
+        }
+        var picker = typeof(ClientSummary).Assembly.GetType("DistControl.CentralAdmin.ProfilePicker", true);
+        var flags = BindingFlags.Static | BindingFlags.NonPublic;
+        string filter = (string)picker.GetMethod("EscapeFilter", flags).Invoke(null, new object[] { "Иванов*(x)\\" });
+        if (filter != @"Иванов\2a\28x\29\5c") throw new Exception("AD search filters must preserve names and escape special characters.");
+        string args = (string)picker.GetMethod("EditorArguments", flags).Invoke(null,
+            new object[] { "PC2", "S-1-5-21-10-20-30-1002", true });
+        if (args != "--computer \"PC2\" --target-user \"S-1-5-21-10-20-30-1002\" --add-vpn")
+            throw new Exception("VPN creation must preserve the chosen computer and owner SID.");
+    }
+
     [STAThread]
     public static void Main()
     {
@@ -68,6 +101,7 @@ internal static class ConsoleGrid
             TestLayout(settings, false);
             if (!File.Exists(settings)) throw new Exception("T049: settings not persisted");
             TestLayout(settings, true);
+            TestCheckedProfiles(settings);
             string book = Path.Combine(root, "history.xlsx");
             Window.GetMethod("WriteWorkbook", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
                 new object[] { book, new List<string[]> { new[] { "=1+1", "Тест & <данные>" } } });

@@ -12,6 +12,7 @@ using System.ServiceProcess;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using Microsoft.Win32;
 
 [assembly: AssemblyTitle("DistControl Central Agent")]
 [assembly: AssemblyProduct("DistControl")]
@@ -25,6 +26,7 @@ namespace DistControl.Agent
         public string InstallationId = "";
         public string ProfileSid = "";
         public string ServerUrl = "";
+        public string ServerAddressFile = "";
         public string ProtectedEnrollmentRequestToken = "";
         public string ClientId = "";
         public string ProtectedClientToken = "";
@@ -183,7 +185,6 @@ namespace DistControl.Agent
             ReadUpdateResult();
         }
 
-        private const string AddressFile = @"\\dfs\fs\IT\soft\DistKontrol\ServerConfig\server-url.txt";
 
         private void CheckPublishedAddress()
         {
@@ -223,7 +224,18 @@ namespace DistControl.Agent
             {
                 addressRead = System.Threading.Tasks.Task.Run(delegate
                 {
-                    return ServerAddresses.Read(AddressFile);
+                    string path = config.ServerAddressFile;
+                    if (!String.IsNullOrWhiteSpace(config.ProfileSid))
+                    {
+                        var owner = new SecurityIdentifier(config.ProfileSid);
+                        if (owner.IsAccountSid())
+                            using (var key = Registry.LocalMachine.OpenSubKey(Path.Combine(@"SOFTWARE\DistControl\Clients", owner.Value)))
+                            {
+                                string managed = key == null ? null : key.GetValue("ServerAddressFile") as string;
+                                if (!String.IsNullOrWhiteSpace(managed)) path = managed;
+                            }
+                    }
+                    return ServerAddresses.Read(ServerAddresses.ResolvePath(path));
                 });
             }
         }
