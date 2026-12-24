@@ -9,6 +9,7 @@
 #include "UsageEventLog.h"
 #include "UsageReport.h"
 #include "VpnManager.h"
+#include "WindowsProfileLookup.h"
 
 #include <windows.h>
 
@@ -30,6 +31,19 @@ void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
+}
+
+void testWmiProfileLookup() {
+    std::wstring path = L"invalid";
+    HRESULT result = WindowsProfileLookup::readWmiProfilePath(L".", L"S-1-5-18' OR FALSE", path);
+    require(result == E_INVALIDARG && path.empty(), "Reject an invalid SID before querying WMI.");
+
+    result = WindowsProfileLookup::readWmiProfilePath(L".", L"S-1-5-21-1-2-3-4294967294", path);
+    if (result != WBEM_E_NOT_FOUND) {
+        std::cerr << "Unexpected result from local WMI profile query: 0x" << std::hex
+            << static_cast<unsigned long>(result) << std::dec << '\n';
+    }
+    require(result == WBEM_E_NOT_FOUND && path.empty(), "An absent SID must never resolve to another Windows profile.");
 }
 
 class StubbedNetworkOperationsGuard {
@@ -2995,6 +3009,7 @@ int wmain(int argc, wchar_t** argv) {
         testUseCommandOwner();
         testParseList();
         testApplyDeviceInfo();
+        testWmiProfileLookup();
         testPolicyMatching();
         testSerialParsing();
         testIdentityPolicyStorage();

@@ -10,6 +10,10 @@
 #include "VpnManager.h"
 #include "resource.h"
 
+#ifdef DISKCONTROL_ADMIN
+#include "WindowsProfileLookup.h"
+#endif
+
 #include <algorithm>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -1940,44 +1944,70 @@ bool MainWindow::setPolicyEditContext(std::wstring computerName, const std::wstr
 
     HKEY remote = nullptr;
     const bool local = isLocalComputerName(computerName);
+    LONG registryError = ERROR_SUCCESS;
+    std::wstring registeredPath;
     if (!local) {
         const std::wstring host = L"\\\\" + trim(computerName);
-        const LONG error = RegConnectRegistryW(host.c_str(), HKEY_LOCAL_MACHINE, &remote);
-        if (error != ERROR_SUCCESS) {
-            errorText = L"Не удалось прочитать реестр " + computerName +
-                L". Проверьте доступ к службе «Удалённый реестр» и административные права.\n\n" + win32ErrorText(error);
+        registryError = RegConnectRegistryW(host.c_str(), HKEY_LOCAL_MACHINE, &remote);
+    }
+    if (registryError == ERROR_SUCCESS) {
+        // Resolve exactly the verified SID. Directory enumeration cannot establish ownership.
+        const std::wstring key = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + profileSid;
+        wchar_t path[32768]{};
+        DWORD pathBytes = sizeof(path);
+        const HKEY machine = local ? HKEY_LOCAL_MACHINE : remote;
+        registryError = RegGetValueW(machine, key.c_str(), L"ProfileImagePath",
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, path, &pathBytes);
+        if (registryError == ERROR_SUCCESS) {
+            registeredPath = local ? expandLocalProfilePath(path) : path;
+            const std::wstring systemDrive = L"%SystemDrive%";
+            if (!local && lowerCopy(registeredPath).find(lowerCopy(systemDrive + L"\\")) == 0) {
+                wchar_t systemRoot[MAX_PATH]{};
+                DWORD size = sizeof(systemRoot);
+                registryError = RegGetValueW(machine, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"SystemRoot",
+                    RRF_RT_REG_SZ, nullptr, systemRoot, &size);
+                if (registryError == ERROR_SUCCESS && systemRoot[0] != L'\0' && systemRoot[1] == L':' && systemRoot[2] == L'\\') {
+                    registeredPath.replace(0, systemDrive.size(), systemRoot, 2);
+                }
+                else {
+                    registeredPath.clear();
+                    if (registryError == ERROR_SUCCESS) registryError = ERROR_INVALID_DATA;
+                }
+            }
+            if (registeredPath.empty() && registryError == ERROR_SUCCESS) registryError = ERROR_INVALID_DATA;
+        }
+    }
+    if (remote) RegCloseKey(remote);
+
+    if (registryError != ERROR_SUCCESS) {
+#ifdef DISKCONTROL_ADMIN
+        if (!local) {
+            const HRESULT wmiError = WindowsProfileLookup::readWmiProfilePath(trim(computerName), profileSid, registeredPath);
+            if (FAILED(wmiError)) {
+                std::wostringstream detail;
+                detail << L"Не удалось подтвердить путь к профилю Windows на " << computerName
+                    << L".\n\nУдалённый реестр: " << win32ErrorText(registryError)
+                    << L"\nWMI/DCOM: ";
+                if (wmiError == WBEM_E_NOT_FOUND) detail << L"профиль с этим SID не найден. ";
+                else if (wmiError == E_ACCESSDENIED || wmiError == WBEM_E_ACCESS_DENIED) detail << L"отказано в доступе. ";
+                else if (wmiError == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)) detail << L"узел недоступен по RPC. ";
+                detail << L"Код 0x" << std::hex << std::uppercase << static_cast<DWORD>(wmiError)
+                    << L"\n\nДля открытия профиля нужен доступ к удалённому реестру или WMI с правами администратора.";
+                errorText = detail.str();
+                return false;
+            }
+        }
+        else
+#endif
+        {
+            errorText = L"Не удалось найти профиль на " + computerName + L" по SID " + profileSid +
+                L".\n\n" + win32ErrorText(registryError);
             return false;
         }
     }
 
-    // Resolve exactly the verified SID. Directory enumeration cannot establish ownership.
-    const std::wstring key = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + profileSid;
-    wchar_t path[32768]{};
-    DWORD pathBytes = sizeof(path);
-    const HKEY machine = local ? HKEY_LOCAL_MACHINE : remote;
-    const LONG result = RegGetValueW(machine, key.c_str(), L"ProfileImagePath",
-        RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND, nullptr, path, &pathBytes);
-
-    const std::wstring systemDrive = L"%SystemDrive%";
-    wchar_t systemRoot[MAX_PATH]{};
-    if (!local && result == ERROR_SUCCESS && lowerCopy(path).find(lowerCopy(systemDrive + L"\\")) == 0) {
-        DWORD size = sizeof(systemRoot);
-        RegGetValueW(machine, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"SystemRoot",
-            RRF_RT_REG_SZ, nullptr, systemRoot, &size);
-    }
-    if (remote) RegCloseKey(remote);
-    if (result != ERROR_SUCCESS || path[0] == L'\0') {
-        errorText = L"На " + computerName + L" не удалось найти профиль по SID " + profileSid + L".";
-        if (result != ERROR_SUCCESS) errorText += L"\n\n" + win32ErrorText(result);
-        return false;
-    }
-
-    std::wstring registeredPath = local ? expandLocalProfilePath(path) : path;
-    if (!local && systemRoot[0] != L'\0' && systemRoot[1] == L':' && systemRoot[2] == L'\\') {
-        registeredPath.replace(0, systemDrive.size(), systemRoot, 2);
-    }
     if (registeredPath.size() < 3 || registeredPath[1] != L':' || registeredPath[2] != L'\\') {
-        errorText = L"Не удалось подтвердить полный путь к профилю Windows на " + computerName + L".\n\n" + std::wstring(path);
+        errorText = L"Не удалось подтвердить полный путь к профилю Windows на " + computerName + L".\n\n" + registeredPath;
         return false;
     }
 
