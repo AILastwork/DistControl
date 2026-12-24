@@ -13,7 +13,8 @@ namespace DistControl.CentralAdmin
         internal static readonly Color Muted = Color.FromArgb(109, 96, 83);
         internal static readonly Color Accent = Color.FromArgb(127, 82, 60);
         internal static readonly Color PrimaryBorder = Color.FromArgb(191, 158, 136);
-        internal static readonly Color PrimaryHover = Color.FromArgb(239, 219, 205);
+        internal static readonly Color PrimaryFill = Color.FromArgb(240, 232, 219);
+        internal static readonly Color PrimaryHover = Color.FromArgb(234, 224, 208);
         internal static readonly Color ErrorInk = Color.FromArgb(120, 69, 53);
         internal static readonly Color AccentTint = Color.FromArgb(246, 230, 218);
         internal static readonly Color Rule = Color.FromArgb(225, 215, 202);
@@ -181,8 +182,11 @@ namespace DistControl.CentralAdmin
 
         internal sealed class PrimaryButton : Button
         {
-            internal PrimaryButton()
+            private readonly bool secondary;
+
+            internal PrimaryButton(bool secondary = false)
             {
+                this.secondary = secondary;
                 Height = 29;
                 if (!ConsoleAppearance.Enabled) return;
                 FlatStyle = FlatStyle.Flat;
@@ -200,8 +204,8 @@ namespace DistControl.CentralAdmin
 
             private void ApplyState()
             {
-                FlatAppearance.BorderColor = Enabled ? PrimaryBorder : Rule;
-                BackColor = Enabled ? AccentTint : Header;
+                FlatAppearance.BorderColor = Enabled && !secondary ? PrimaryBorder : Rule;
+                BackColor = !Enabled ? Header : secondary ? Paper : PrimaryFill;
                 ForeColor = Enabled ? Ink : Muted;
             }
         }

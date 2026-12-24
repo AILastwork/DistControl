@@ -324,6 +324,8 @@ namespace DistControl.CentralAdmin
         private bool applyingGridLayout;
         private bool refreshingUpdateClients;
         private bool refreshingEnrollments;
+        private ClientSummary editorTarget;
+        private bool policyTransferInProgress;
         private CentralApi api;
         private List<ClientSummary> clients = new List<ClientSummary>();
         private readonly Dictionary<string, string> employeeNameCache =
@@ -359,7 +361,7 @@ namespace DistControl.CentralAdmin
             root.RowCount = 4;
             root.ColumnCount = 1;
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             Controls.Add(root);
@@ -389,11 +391,14 @@ namespace DistControl.CentralAdmin
             TableLayoutPanel operationLayout = new TableLayoutPanel();
             operationLayout.Dock = DockStyle.Fill;
             operationLayout.ColumnCount = 2;
+            operationLayout.RowCount = 1;
+            operationLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             operationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             operationLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 220));
             operationLabel.Dock = DockStyle.Fill;
             operationLabel.TextAlign = ContentAlignment.MiddleLeft;
             operationLabel.AutoEllipsis = true;
+            operationLabel.Margin = Padding.Empty;
             operationLabel.Text = "Готово к работе";
             operationLabel.Font = new Font(operationLabel.Font, FontStyle.Bold);
             operationProgress.Dock = DockStyle.Fill;
@@ -421,7 +426,13 @@ namespace DistControl.CentralAdmin
             statusLabel.Text = "  ·  Пользователь  " + (localAccount.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase)
                 ? localAccount.Substring(localPrefix.Length) : localAccount);
             statusStrip.Items.Add(statusLabel);
-            statusStrip.Items.Add(new ToolStripStatusLabel(DistControl.VersionFooter.Text));
+            var build = Attribute.GetCustomAttribute(typeof(MainForm).Assembly,
+                typeof(AssemblyInformationalVersionAttribute)) as AssemblyInformationalVersionAttribute;
+            var version = new ToolStripStatusLabel(DistControl.VersionFooter.Text +
+                (build == null ? "" : " · Сборка " + build.InformationalVersion));
+            version.ToolTipText = typeof(MainForm).Assembly.Location;
+            statusStrip.ShowItemToolTips = true;
+            statusStrip.Items.Add(version);
             statusStrip.Dock = DockStyle.Fill;
             root.Controls.Add(statusStrip, 0, 3);
         }
@@ -1325,18 +1336,27 @@ namespace DistControl.CentralAdmin
         {
             ClientSummary client = SelectedClient();
             if (client == null) return;
-            SetBusy(true, "Открываем профили пользователей компьютера " + client.MachineName + "…");
+            if (editorTarget != null)
+            {
+                SetOperationResult("Уже открыт или запускается редактор для " + editorTarget.MachineName +
+                    " · " + editorTarget.UserName + ". Закройте его перед открытием другого профиля.");
+                return;
+            }
+
+            var source = api;
+            editorTarget = client;
+            SetOperationResult("Проверяем профиль Windows на " + client.MachineName + "…");
             try
             {
                 string sid = await Task.Run(() => ProfilePicker.ResolveEditorSid(client.ProfileSid, client.UserName,
                     account => (System.Security.Principal.SecurityIdentifier)new System.Security.Principal.NTAccount(account)
                         .Translate(typeof(System.Security.Principal.SecurityIdentifier))));
-                if (IsDisposed) return;
-                Process process = ProfilePicker.StartEditor(client.MachineName, sid, false);
-                SetBusy(true, "Редактор запущен для " + client.MachineName + " · " + client.UserName + "…");
-                using (process)
+                if (IsDisposed || source != api) return;
+                using (Process process = ProfilePicker.StartEditor(client.MachineName, sid, false))
                 {
+                    SetOperationResult("Редактор запущен для " + client.MachineName + " · " + client.UserName + "…");
                     await Task.Run(delegate { process.WaitForExit(); });
+                    if (IsDisposed || source != api) return;
                     if (process.ExitCode != 0)
                     {
                         SetOperationResult("Редактор не открыл профиль " + client.MachineName +
@@ -1344,12 +1364,12 @@ namespace DistControl.CentralAdmin
                         return;
                     }
                 }
-                await RefreshClientsAsync();
-                SetOperationResult("Редактирование " + client.MachineName +
-                    " завершено. Файл allow.json сохранялся непосредственно в профиле выбранного пользователя.");
+                if (source != null) await RefreshClientsAsync();
+                if (!IsDisposed && source == api)
+                    SetOperationResult("Редактор профиля на " + client.MachineName + " закрыт.");
             }
-            catch (Exception error) { ShowError(error); }
-            finally { SetBusy(false, null); }
+            catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
+            finally { editorTarget = null; }
         }
 
         private async Task ForceDisconnectAsync()
@@ -1559,7 +1579,16 @@ namespace DistControl.CentralAdmin
         {
             ClientSummary client = SelectedClient();
             if (client == null) return;
-            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+            if (api == null)
+            {
+                ShowPolicyHistoryNotice(client, "Подключитесь к серверу DistControl, чтобы открыть серверные копии.");
+                return;
+            }
+            if (policyTransferInProgress)
+            {
+                SetOperationResult("Дождитесь завершения текущей операции с серверными копиями.");
+                return;
+            }
             if (String.IsNullOrWhiteSpace(client.ProfileSid))
             {
                 ShowPolicyHistoryNotice(client, "В регистрации этого агента нет SID профиля. " +
@@ -1569,12 +1598,15 @@ namespace DistControl.CentralAdmin
             string route = "/api/v1/admin/clients/" + client.Id;
             string path, imported, revision = "";
             var source = api;
-            SetBusy(true, "Проверяем доступы " + client.UserName + " на " + client.MachineName + "…");
+            policyTransferInProgress = true;
+            bool updating = false;
+            SetOperationResult("Проверяем доступы " + client.UserName + " на " + client.MachineName + "…");
             try
             {
                 if (history)
                 {
                     var versions = await Task.Run(() => source.Json<List<PolicyVersion>>("GET",route+"/policy-history",null));
+                    if (IsDisposed || source != api) return;
                     if (versions == null || versions.Count == 0)
                     {
                         ShowPolicyHistoryNotice(client, "Сервер пока не получил резервную копию доступов от этого агента.");
@@ -1608,6 +1640,7 @@ namespace DistControl.CentralAdmin
                     }
                 }
                 var current = await Task.Run(() => source.Json<PolicyResponse>("GET",route+"/policy",null));
+                if (IsDisposed || source != api) return;
                 if (current.ProfileSid != client.ProfileSid || String.IsNullOrEmpty(current.ProfileSid))
                     throw new InvalidDataException("Не подтверждён SID выбранного профиля.");
                 if (history)
@@ -1644,6 +1677,13 @@ namespace DistControl.CentralAdmin
                     PolicyJson = history ? "" : imported,
                     ConfirmMassExpansion = summary.IsMassExpansion
                 };
+                if (IsDisposed || source != api) return;
+                if (!connectButton.Enabled)
+                {
+                    SetOperationResult("Дождитесь окончания текущей операции и повторите восстановление.");
+                    return;
+                }
+                updating = true;
                 SetBusy(true, "Восстанавливаем политику на сервере…");
                 await Task.Run(delegate
                 {
@@ -1653,7 +1693,11 @@ namespace DistControl.CentralAdmin
                 SetOperationResult("Резервный allow.json сохранён на сервере и ожидает применения клиентом.");
             }
             catch (Exception error) { ShowError(error); }
-            finally { SetBusy(false, null); }
+            finally
+            {
+                policyTransferInProgress = false;
+                if (updating && !IsDisposed) SetBusy(false, null);
+            }
         }
 
         private void ShowPolicyHistoryNotice(ClientSummary client, string description)

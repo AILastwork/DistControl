@@ -1,10 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using DistControl.CentralAdmin;
 
@@ -215,12 +221,119 @@ internal static class ConsoleGrid
             var history = (Button)Window.GetField("clientHistory", Instance).GetValue(form);
             if (!edit.Enabled || !history.Enabled)
                 throw new Exception("An older agent must get usable actions and an explanation, even without a registered SID.");
-            if (!SystemInformation.HighContrast &&
-                (edit.BackColor.GetBrightness() < 0.8f || edit.ForeColor.GetBrightness() > 0.3f))
-                throw new Exception("The primary action must be readable with dark text on a light background.");
-            edit.Enabled = false;
-            if (!SystemInformation.HighContrast && edit.BackColor.GetBrightness() < 0.8f)
-                throw new Exception("Disabled actions must keep a light background.");
+            foreach (var action in new[] { edit, history })
+            {
+                if (!SystemInformation.HighContrast &&
+                    (action.BackColor.GetBrightness() < 0.8f || action.ForeColor.GetBrightness() > 0.3f))
+                    throw new Exception("Profile actions need dark text on a light background.");
+                action.Enabled = false;
+                if (!SystemInformation.HighContrast && action.BackColor.GetBrightness() < 0.8f)
+                    throw new Exception("Disabled profile actions must keep a light background.");
+            }
+        }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindow(string className, string windowName);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetWindow(IntPtr handle, uint command);
+
+    [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
+
+    private static void ClickAndReadNotice(Form form, Button button, string title, string expected)
+    {
+        var label = (Label)Window.GetField("operationLabel", Instance).GetValue(form);
+        bool exactNotice = false;
+        bool found = false;
+        var elapsed = Stopwatch.StartNew();
+        using (var timer = new Timer { Interval = 30 })
+        {
+            timer.Tick += delegate
+            {
+                IntPtr dialog = FindWindow("#32770", title);
+                if (dialog == IntPtr.Zero || GetWindow(dialog, 4) != form.Handle)
+                {
+                    if (elapsed.Elapsed.TotalSeconds < 8) return;
+                    IntPtr popup = GetWindow(form.Handle, 6); // Enabled popup owned by the form.
+                    if (popup == IntPtr.Zero || popup == form.Handle) return;
+                    found = true;
+                    PostMessage(popup, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                    return;
+                }
+                found = true;
+                exactNotice = label.Text.IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0;
+                PostMessage(dialog, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            };
+            timer.Start();
+            button.PerformClick();
+            while (!found && elapsed.Elapsed.TotalSeconds < 8)
+            {
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(15);
+            }
+        }
+        if (!found || !exactNotice)
+            throw new Exception(button.Text + " did not respond with the expected result. " + label.Text);
+    }
+
+    private static void TestProfileActionClicks(string path)
+    {
+        using (var form = (Form)Activator.CreateInstance(Window))
+        {
+            Window.GetField("settingsPath", Instance).SetValue(form, path);
+            var apiField = Window.GetField("api", Instance);
+            object api = Activator.CreateInstance(apiField.FieldType, true);
+            var clients = (List<ClientSummary>)Window.GetField("clients", Instance).GetValue(form);
+            var grid = (DataGridView)Window.GetField("clientsGrid", Instance).GetValue(form);
+            grid.BindingContext = new BindingContext();
+            clients.Add(new ClientSummary { Id = "old-profile", MachineName = "PC1", UserName = "legacy" });
+            clients.Add(new ClientSummary { Id = "offline-profile", MachineName = "PC2", UserName = @"LAB\alice",
+                ProfileSid = "S-1-5-21-10-20-30-1001", Online = false });
+            ShowSection(form, "Computers");
+            form.Show();
+            Application.DoEvents();
+            Invoke(form, "BindClientsGrid");
+            var choose = Window.GetMethod("SelectClientRow", Instance);
+            var edit = (Button)Window.GetField("editClient", Instance).GetValue(form);
+            var history = (Button)Window.GetField("clientHistory", Instance).GetValue(form);
+            var connect = (Button)Window.GetField("connectButton", Instance).GetValue(form);
+
+            connect.Enabled = false;
+            choose.Invoke(form, new object[] { "old-profile" });
+            ClickAndReadNotice(form, edit, "DistControl", "В регистрации нет SID");
+
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            try
+            {
+                string endpoint = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
+                apiField.FieldType.GetField("ServerUrl").SetValue(api, endpoint);
+                apiField.SetValue(form, api);
+                var received = Task.Run(delegate
+                {
+                    using (var connection = listener.AcceptTcpClient())
+                    using (var stream = connection.GetStream())
+                    using (var reader = new StreamReader(stream, Encoding.ASCII))
+                    {
+                        stream.ReadTimeout = 5000;
+                        string request = reader.ReadLine();
+                        string header;
+                        do { header = reader.ReadLine(); } while (!String.IsNullOrEmpty(header));
+                        byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
+                        stream.Write(response, 0, response.Length);
+                        return request;
+                    }
+                });
+                choose.Invoke(form, new object[] { "offline-profile" });
+                ClickAndReadNotice(form, history, "История доступов", "Сервер пока не получил резервную копию");
+                if (!received.Wait(3000) || received.Result != "GET /api/v1/admin/clients/offline-profile/policy-history HTTP/1.1")
+                    throw new Exception("The history button must request server history for the selected offline profile.");
+                if (connect.Enabled)
+                    throw new Exception("Reading profile history must not release an unrelated operation's controls.");
+            }
+            finally { listener.Stop(); }
         }
     }
 
@@ -237,6 +350,7 @@ internal static class ConsoleGrid
             TestCheckedProfiles(settings);
             TestWorkspace(settings);
             TestLegacyProfileActions(settings);
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT) TestProfileActionClicks(settings);
             string book = Path.Combine(root, "history.xlsx");
             Window.GetMethod("WriteWorkbook", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
                 new object[] { book, new List<string[]> { new[] { "=1+1", "Тест & <данные>" } } });

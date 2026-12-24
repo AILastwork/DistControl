@@ -19,6 +19,18 @@ function Build-CSharp([string]$Name, [string[]]$Sources, [string[]]$References, 
     $arguments += $References | ForEach-Object { "/reference:$_" }
     if ($Resource) { $arguments += "/resource:$Resource,DistControl.RemoteClient.ps1" }
     if (-not [string]::IsNullOrWhiteSpace($Manifest)) { $arguments += "/win32manifest:$Manifest" }
+    if ($Name -eq "DistControl.CentralAdmin.exe") {
+        $revision = $env:GITHUB_SHA
+        if (!$revision -and (Get-Command git -ErrorAction SilentlyContinue) -and (Test-Path (Join-Path $root ".git"))) {
+            $revision = & git -C $root rev-parse HEAD
+        }
+        if ($revision -match '^[0-9a-fA-F]{8,40}$') {
+            $buildInfo = Join-Path $OutputDirectory "CentralAdmin.BuildInfo.cs"
+            Set-Content -LiteralPath $buildInfo -Encoding ASCII -Value (
+                '[assembly: System.Reflection.AssemblyInformationalVersion("' + $revision.Substring(0, 8) + '")]')
+            $arguments += $buildInfo
+        }
+    }
     $arguments += $Sources
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw "$Name build failed." }

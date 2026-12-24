@@ -15,7 +15,7 @@ namespace DistControl.CentralAdmin
         private readonly Label clientDetail = new Label { Dock = DockStyle.Top, Height = 23, AutoEllipsis = true };
         private readonly ToolTip clientContextHint = new ToolTip();
         private readonly Button editClient = new ConsoleAppearance.PrimaryButton { Text = "Изменить доступы и VPN", AutoSize = true };
-        private readonly Button clientHistory = new Button { Text = "История доступов", AutoSize = true };
+        private readonly Button clientHistory = new ConsoleAppearance.PrimaryButton(true) { Text = "История доступов", AutoSize = true };
         private readonly Button clientDiagnostics = new Button { Text = "Диагностика связи", AutoSize = true };
         private readonly Button clientMore = new Button { Text = "Ещё ▾", AutoSize = true, AccessibleName = "Другие действия с профилем" };
         private bool bindingClientRows;
@@ -97,8 +97,8 @@ namespace DistControl.CentralAdmin
 
         private ClientSummary CurrentClientProfile()
         {
-            DataGridViewRow row = clientsGrid.CurrentRow;
-            if (row == null || !row.Selected || !clientsGrid.Columns.Contains("Id")) return null;
+            if (clientsGrid.SelectedRows.Count != 1 || !clientsGrid.Columns.Contains("Id")) return null;
+            DataGridViewRow row = clientsGrid.SelectedRows[0];
             string id = Convert.ToString(row.Cells["Id"].Value);
             return clients.FirstOrDefault(c => String.Equals(c.Id, id, StringComparison.Ordinal));
         }
@@ -113,8 +113,10 @@ namespace DistControl.CentralAdmin
             clientDetail.Text = client == null ? "Поиск по ПК или логину. Для ФИО используйте поиск в АД." :
                 (client.Online ? "В сети" : "Нет связи") + "   ·   Последняя связь " + LocalTime(client.LastSeenUtc) +
                 "   ·   " + policy;
-            editClient.Enabled = client != null && connectButton.Enabled;
-            clientHistory.Enabled = client != null && api != null && connectButton.Enabled;
+            editClient.Enabled = client != null;
+            clientHistory.Enabled = client != null;
+            clientContextHint.SetToolTip(editClient, "Открыть редактор выбранного профиля Windows");
+            clientContextHint.SetToolTip(clientHistory, "Открыть серверные копии доступов выбранного профиля");
             clientDiagnostics.Enabled = client != null && connectButton.Enabled;
             clientMore.Enabled = client != null && api != null && connectButton.Enabled;
         }
