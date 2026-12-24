@@ -3,12 +3,23 @@
 #include <windows.h>
 #include <wbemidl.h>
 #include <oleauto.h>
+#include <sddl.h>
 
 #include <memory>
 #include <string>
 #include <utility>
 
 namespace WindowsProfileLookup {
+inline bool isUserProfileSid(const std::wstring& sidText) {
+    PSID sid = nullptr;
+    if (!ConvertStringSidToSidW(sidText.c_str(), &sid)) return false;
+
+    const bool system = IsWellKnownSid(sid, WinLocalSystemSid) ||
+        IsWellKnownSid(sid, WinLocalServiceSid) || IsWellKnownSid(sid, WinNetworkServiceSid);
+    LocalFree(sid);
+    return !system;
+}
+
 template<class T>
 struct ComRelease {
     void operator()(T* object) const {

@@ -6,6 +6,17 @@ permissions:
   contents: read
 
 jobs:
+  client-msi:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test client MSI on Windows Installer
+        shell: powershell
+        run: .\tests\ClientMsi.ps1
+
   windows:
     runs-on: windows-2022
     timeout-minutes: 40
@@ -27,8 +38,6 @@ jobs:
             Write-Host "::error::$($_.Exception.Message)"
             throw
           }
-      - name: Test client MSI on Windows Installer
-        run: .\tests\ClientMsi.ps1
 
       # VS 2022 provides v143. Keep the local v145 project defaults intact.
       - name: Build central components

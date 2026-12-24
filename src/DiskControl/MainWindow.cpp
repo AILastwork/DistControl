@@ -10,9 +10,7 @@
 #include "VpnManager.h"
 #include "resource.h"
 
-#ifdef DISKCONTROL_ADMIN
 #include "WindowsProfileLookup.h"
-#endif
 
 #include <algorithm>
 #include <commdlg.h>
@@ -1535,6 +1533,9 @@ std::vector<UserProfileEntry> profileUsersForComputer(const std::wstring& comput
             if (enumResult != ERROR_SUCCESS) {
                 continue;
             }
+            if (!WindowsProfileLookup::isUserProfileSid(sidName)) {
+                continue;
+            }
 
             HKEY profileKey = nullptr;
             if (RegOpenKeyExW(profileList, sidName, 0, KEY_READ, &profileKey) != ERROR_SUCCESS) {
@@ -1662,6 +1663,9 @@ bool isSystemProfileName(const std::wstring& name) {
         lowered == L"default" ||
         lowered == L"default user" ||
         lowered == L"all users" ||
+        lowered == L"systemprofile" ||
+        lowered == L"localservice" ||
+        lowered == L"networkservice" ||
         lowered == L"desktop.ini";
 }
 
@@ -1675,7 +1679,8 @@ std::vector<std::wstring> profileUsersFromRoot(const std::wstring& root) {
     }
 
     do {
-        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
             continue;
         }
         const std::wstring name = data.cFileName;
@@ -1935,12 +1940,10 @@ HIMAGELIST createTreeImageList() {
 }
 
 bool MainWindow::setPolicyEditContext(std::wstring computerName, const std::wstring& profileSid, std::wstring& errorText) {
-    PSID sid = nullptr;
-    if (!ConvertStringSidToSidW(profileSid.c_str(), &sid)) {
-        errorText = L"Не указан корректный SID профиля.";
+    if (!WindowsProfileLookup::isUserProfileSid(profileSid)) {
+        errorText = L"Укажите SID пользовательского профиля Windows.";
         return false;
     }
-    LocalFree(sid);
 
     HKEY remote = nullptr;
     const bool local = isLocalComputerName(computerName);
@@ -2390,12 +2393,17 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
         if (kAdminBuild && reinterpret_cast<HWND>(lParam) == assignUserEdit_ &&
-            (HIWORD(wParam) == CBN_SELCHANGE || HIWORD(wParam) == CBN_KILLFOCUS)) {
-            if (externalPolicyEdit_ || suppressAdminUserChange_) {
+            (HIWORD(wParam) == CBN_SELENDOK || HIWORD(wParam) == CBN_KILLFOCUS)) {
+            if (externalPolicyEdit_ || suppressAdminUserChange_ || computerLoading_ || refreshing_) {
                 return 0;
             }
-            const std::wstring requestedUser = getControlText(assignUserEdit_);
-            if (lowerCopy(requestedUser) == lowerCopy(loadedPolicyUser_)) return 0;
+            std::wstring requestedUser = getControlText(assignUserEdit_);
+            if (HIWORD(wParam) == CBN_SELENDOK) {
+                const LRESULT row = SendMessageW(assignUserEdit_, CB_GETCURSEL, 0, 0);
+                if (row < 0 || static_cast<size_t>(row) >= profileUsers_.size()) return 0;
+                requestedUser = profileUsers_[row].accountName;
+            }
+            if (lowerCopy(requestedUser) == lowerCopy(adminPolicyUser_)) return 0;
             if (HIWORD(wParam) == CBN_KILLFOCUS &&
                 std::none_of(profileUsers_.begin(), profileUsers_.end(), [&](const UserProfileEntry& profile) {
                     return lowerCopy(profile.accountName) == lowerCopy(requestedUser);
@@ -2445,7 +2453,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             if (!confirmLeaveAdminChanges()) {
                 return 0;
             }
-            loadProfilesAndPolicyFromComputer();
+            loadComputerProfiles();
             return 0;
         case IDC_OPEN_POLICY:
             if (!confirmLeaveAdminChanges()) {
@@ -2729,6 +2737,7 @@ void MainWindow::createControls() {
     SendMessageW(refreshProgressBar_, PBM_SETRANGE32, 0, 100);
 
     if (kAdminBuild && externalPolicyEdit_) {
+        adminPolicyUser_ = externalUserName_;
         SetWindowTextW(assignUserEdit_, externalUserName_.c_str());
         EnableWindow(assignUserEdit_, FALSE);
         EnableWindow(computerEdit_, FALSE);
@@ -3098,7 +3107,7 @@ void MainWindow::setMainControlsEnabled(bool enabled) {
         }
     }
     if (openPolicyButton_) {
-        EnableWindow(openPolicyButton_, value && !externalPolicyEdit_);
+        EnableWindow(openPolicyButton_, value && !externalPolicyEdit_ && !adminPolicyUser_.empty());
     }
     if (savePolicyButton_) {
         EnableWindow(savePolicyButton_, value && adminAccessLoaded_ && adminAccessDirty_);
@@ -3582,6 +3591,11 @@ void MainWindow::finishTokenAction() {
 }
 
 void MainWindow::refreshDevices(bool quiet) {
+    if (kAdminBuild && computerLoading_) return;
+    if (kAdminBuild && adminPolicyUser_.empty()) {
+        if (!quiet) updateStatus(L"Выберите пользователя из списка профилей Windows.");
+        return;
+    }
     if (vpnWatchdogRunning_) {
         if (!quiet) {
             updateStatus(L"Дождитесь окончания проверки VPN.");
@@ -3618,7 +3632,7 @@ void MainWindow::refreshDevices(bool quiet) {
     }
 
     const bool includeDenied = kAdminBuild || diagnosticsMode_;
-    const std::wstring policyUser = kAdminBuild ? getControlText(assignUserEdit_) : L"";
+    const std::wstring policyUser = kAdminBuild ? adminPolicyUser_ : L"";
     std::vector<DeviceViewModel> previous;
     if (quiet) {
         previous = allDevices_;
@@ -4237,10 +4251,11 @@ void MainWindow::sortByColumn(int column) {
 void MainWindow::updateHeaderText() {
     try {
         if (kAdminBuild) {
-            const std::wstring userName = adminAccessLoaded_ ? loadedPolicyUser_ : getControlText(assignUserEdit_);
+            const std::wstring& userName = adminPolicyUser_;
             const std::wstring computer = externalPolicyEdit_ ? externalComputerName_ : activeAdminComputer_;
             std::wstring text = (computer.empty() ? currentComputerName() : computer) + L"  ·  " +
-                (userName.empty() ? L"(выберите профиль)" : userName) + L"  |  " + service_.currentPolicyPath();
+                (userName.empty() ? L"(выберите профиль)" : userName);
+            if (!userName.empty()) text += L"  |  " + service_.currentPolicyPath();
             if (adminAccessDirty_) {
                 text += L" | НЕ СОХРАНЕНО";
             }
@@ -4283,26 +4298,35 @@ bool MainWindow::selectAdminUserProfile(
         [&userName](const UserProfileEntry& profile) {
             return lowerCopy(profile.accountName) == lowerCopy(userName);
         });
+    adminPolicyUser_.clear();
+    PolicyManager::setConfigPathOverride(L"");
+    allDevices_.clear();
+    invalidateAdminAccessState();
+    applyDeviceFilter(false);
+    setMainControlsEnabled(true);
     if (found == profileUsers_.end()) {
-        invalidateAdminAccessState();
         updateStatus(L"Выберите пользователя из списка профилей Windows.");
         return false;
     }
-    if (GetFileAttributesW(found->policyPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        invalidateAdminAccessState();
-        const std::wstring status = L"Для пользователя " + found->accountName +
-            L" не найден файл " + found->policyPath +
-            L". Установите DistControl для этого пользователя.";
+    const DWORD attributes = GetFileAttributesW(found->policyPath.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        const DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_FILE_NOT_FOUND;
+        const std::wstring status = error == ERROR_PATH_NOT_FOUND || error == ERROR_FILE_NOT_FOUND
+            ? L"В профиле " + found->accountName + L" нет файла allow.json."
+            : humanPathError(found->policyPath, error);
         updateStatus(status.c_str());
-        updateHeaderText();
         return false;
     }
 
     try {
         PolicyManager policy(found->policyPath);
         PolicyManager::setConfigPathOverride(found->policyPath);
-        invalidateAdminAccessState();
+        adminPolicyUser_ = found->accountName;
+        suppressAdminUserChange_ = true;
+        SetWindowTextW(assignUserEdit_, found->accountName.c_str());
+        suppressAdminUserChange_ = false;
         updateHeaderText();
+        setMainControlsEnabled(true);
         const std::wstring status = L"Выбран пользователь " + found->accountName +
             L". Конфигурация: " + found->policyPath;
         updateStatus(status.c_str());
@@ -4332,7 +4356,7 @@ void MainWindow::refreshAccessForEditedUser() {
     }
 
     updateHeaderText();
-    const std::wstring userName = getControlText(assignUserEdit_);
+    const std::wstring& userName = adminPolicyUser_;
     if (userName.empty()) {
         invalidateAdminAccessState();
         applyDeviceFilter();
@@ -4487,210 +4511,119 @@ bool MainWindow::wasDeviceAllowedAtLoad(const DeviceViewModel& device) const {
 }
 
 void MainWindow::loadProfilesForComputer(const std::wstring& computerName) {
-#ifndef DISKCONTROL_ADMIN
-    (void)computerName;
-    return;
-#else
-    if (!assignUserEdit_) {
-        return;
-    }
-
-    const std::wstring requestedUser = externalPolicyEdit_ && !externalUserName_.empty()
-        ? externalUserName_ : PolicyManager::currentUserName();
+#ifdef DISKCONTROL_ADMIN
     profileUsers_ = profileUsersForComputer(computerName);
 
+    const std::wstring currentUser = PolicyManager::currentUserName();
     suppressAdminUserChange_ = true;
     ComboBox_ResetContent(assignUserEdit_);
-    const UserProfileEntry* selected = nullptr;
     for (const UserProfileEntry& profile : profileUsers_) {
         ComboBox_AddString(assignUserEdit_, profile.accountName.c_str());
-        if (!requestedUser.empty() && lowerCopy(profile.accountName) == lowerCopy(requestedUser)) {
-            selected = &profile;
-        }
+        if (lowerCopy(profile.accountName) == lowerCopy(currentUser)) adminPolicyUser_ = profile.accountName;
     }
-    if (!selected) {
-        const auto found = std::find_if(profileUsers_.begin(), profileUsers_.end(),
-            [](const UserProfileEntry& profile) {
-                return GetFileAttributesW(profile.policyPath.c_str()) != INVALID_FILE_ATTRIBUTES;
-            });
-        selected = found == profileUsers_.end()
-            ? (profileUsers_.empty() ? nullptr : &profileUsers_.front())
-            : &*found;
-    }
-    if (selected) {
-        SetWindowTextW(assignUserEdit_, selected->accountName.c_str());
-        if (GetFileAttributesW(selected->policyPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            PolicyManager::setConfigPathOverride(selected->policyPath);
-        }
-    }
+    SetWindowTextW(assignUserEdit_, adminPolicyUser_.c_str());
     suppressAdminUserChange_ = false;
+    setMainControlsEnabled(true);
+#else
+    (void)computerName;
 #endif
 }
 
-void MainWindow::loadProfilesAndPolicyFromComputer() {
-    if (externalPolicyEdit_) return;
-    if (!kAdminBuild) {
-        return;
-    }
-    if (computerLoading_) {
-        updateStatus(L"Загрузка компьютера уже выполняется...");
+void MainWindow::loadComputerProfiles() {
+    if (externalPolicyEdit_ || !kAdminBuild) return;
+    if (computerLoading_ || refreshing_) {
+        updateStatus(L"Дождитесь окончания текущей загрузки.");
         return;
     }
 
-    if (computerLoadThread_.joinable()) {
-        computerLoadThread_.join();
-    }
+    if (computerLoadThread_.joinable()) computerLoadThread_.join();
 
-    const std::wstring computerName = getControlText(computerEdit_);
-    const std::wstring profilesRoot = profilesRootForComputer(computerName);
-    const std::wstring requestedUser = getControlText(assignUserEdit_);
-
+    std::wstring computerName = trim(getControlText(computerEdit_));
+    if (isLocalComputerName(computerName)) computerName = currentComputerName();
     computerLoading_ = true;
     setMainControlsEnabled(false);
     ShowWindow(computerProgressBar_, SW_SHOW);
     SendMessageW(computerProgressBar_, PBM_SETMARQUEE, TRUE, 30);
-    updateStatus(L"Подключение к компьютеру и чтение профилей...");
+    updateStatus(L"Подключение к компьютеру и чтение профилей…");
 
-    computerLoadThread_ = std::thread([this, computerName, profilesRoot, requestedUser]() {
+    computerLoadThread_ = std::thread([this, computerName]() {
         std::vector<UserProfileEntry> profiles;
-        std::wstring policyPath;
-        std::wstring selectedUser;
         std::wstring errorText;
-        bool repaired = false;
-
         try {
-            if (!ensureReadablePath(profilesRoot, errorText)) {
-                throw std::runtime_error("profiles");
-            }
-
             profiles = profileUsersForComputer(computerName);
-            const UserProfileEntry* selected = nullptr;
-            for (const UserProfileEntry& profile : profiles) {
-                if (!requestedUser.empty() &&
-                    lowerCopy(profile.accountName) == lowerCopy(requestedUser)) {
-                    selected = &profile;
-                    break;
-                }
-            }
-            if (!selected && !requestedUser.empty()) {
-                errorText = L"На выбранном компьютере нет профиля «" + requestedUser +
-                    L"». Выберите нужного пользователя или оставьте поле пустым для выбора из профилей.";
-                throw std::runtime_error("profile mismatch");
-            }
-            if (!selected) {
-                const auto found = std::find_if(profiles.begin(), profiles.end(),
-                    [](const UserProfileEntry& profile) {
-                        return GetFileAttributesW(profile.policyPath.c_str()) != INVALID_FILE_ATTRIBUTES;
-                    });
-                selected = found == profiles.end() ? nullptr : &*found;
-            }
-            if (!selected) {
-                errorText = L"Не найден файл %LOCALAPPDATA%\\DistControl\\allow.json "
-                    L"ни в одном пользовательском профиле выбранного компьютера.";
-                throw std::runtime_error("policy parent");
-            }
-            selectedUser = selected->accountName;
-            policyPath = selected->policyPath;
-            if (GetFileAttributesW(policyPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                errorText = L"Для пользователя " + selectedUser + L" не найден файл " +
-                    policyPath + L". Установите DistControl для этой учётной записи.";
-                throw std::runtime_error("policy missing");
-            }
-            repaired = PolicyManager::ensureEditableConfig(policyPath);
+            if (profiles.empty()) ensureReadablePath(profilesRootForComputer(computerName), errorText);
         }
         catch (const std::exception& error) {
-            if (errorText.empty()) {
-                errorText = L"Не удалось открыть или подготовить конфиг " + policyPath + L". " +
-                    userFriendlyErrorMessage(error.what()) +
-                    L" Проверьте имя компьютера, сеть, административную шару C$, права администратора и наличие DistControl на машине.";
-            }
+            errorText = L"Не удалось прочитать профили Windows на " + computerName + L". " +
+                userFriendlyErrorMessage(error.what());
             logUiError(L"UI REMOTE COMPUTER ERROR", error.what(), errorText);
         }
 
         {
             std::lock_guard<std::mutex> lock(computerLoadMutex_);
             pendingComputerName_ = computerName;
-            pendingComputerUser_ = selectedUser;
-            pendingComputerPolicyPath_ = policyPath;
             pendingProfileUsers_ = std::move(profiles);
-            pendingComputerPolicyRepaired_ = repaired;
             pendingComputerError_ = std::move(errorText);
         }
 
-        if (!closing_) {
-            PostMessageW(hwnd_, WM_COMPUTER_LOAD_COMPLETE, 0, 0);
-        }
+        if (!closing_) PostMessageW(hwnd_, WM_COMPUTER_LOAD_COMPLETE, 0, 0);
     });
 }
 
 void MainWindow::finishComputerLoad() {
-    if (computerLoadThread_.joinable()) {
-        computerLoadThread_.join();
-    }
+    if (computerLoadThread_.joinable()) computerLoadThread_.join();
 
     std::vector<UserProfileEntry> profiles;
     std::wstring computerName;
-    std::wstring selectedUser;
-    std::wstring policyPath;
     std::wstring errorText;
-    bool repaired = false;
     {
         std::lock_guard<std::mutex> lock(computerLoadMutex_);
         profiles = std::move(pendingProfileUsers_);
         computerName = std::move(pendingComputerName_);
-        selectedUser = std::move(pendingComputerUser_);
-        policyPath = std::move(pendingComputerPolicyPath_);
         errorText = std::move(pendingComputerError_);
-        repaired = pendingComputerPolicyRepaired_;
-        pendingComputerPolicyRepaired_ = false;
     }
 
     computerLoading_ = false;
     SendMessageW(computerProgressBar_, PBM_SETMARQUEE, FALSE, 0);
     ShowWindow(computerProgressBar_, SW_HIDE);
-    setMainControlsEnabled(true);
 
     if (!errorText.empty()) {
-        if (!activeAdminComputer_.empty()) SetWindowTextW(computerEdit_, activeAdminComputer_.c_str());
-        if (!loadedPolicyUser_.empty()) SetWindowTextW(assignUserEdit_, loadedPolicyUser_.c_str());
+        SetWindowTextW(computerEdit_, activeAdminComputer_.c_str());
+        setMainControlsEnabled(true);
         updateStatus(errorText.c_str());
         MessageBoxW(hwnd_, errorText.c_str(), L"DistControl Admin", MB_ICONERROR | MB_OK);
         return;
     }
 
-    PolicyManager::setConfigPathOverride(policyPath);
-    activeAdminComputer_ = computerName;
-    invalidateAdminAccessState();
-
+    activeAdminComputer_ = std::move(computerName);
+    SetWindowTextW(computerEdit_, activeAdminComputer_.c_str());
+    adminPolicyUser_.clear();
+    PolicyManager::setConfigPathOverride(L"");
+    allDevices_.clear();
     profileUsers_ = std::move(profiles);
     suppressAdminUserChange_ = true;
     ComboBox_ResetContent(assignUserEdit_);
     for (const UserProfileEntry& profile : profileUsers_) {
         ComboBox_AddString(assignUserEdit_, profile.accountName.c_str());
     }
-    if (!selectedUser.empty()) {
-        SetWindowTextW(assignUserEdit_, selectedUser.c_str());
-    }
-    else if (!profileUsers_.empty()) {
-        SetWindowTextW(assignUserEdit_, profileUsers_.front().accountName.c_str());
-    }
+    SetWindowTextW(assignUserEdit_, L"");
     suppressAdminUserChange_ = false;
+    invalidateAdminAccessState();
+    applyDeviceFilter(false);
+    setMainControlsEnabled(true);
 
-    updateHeaderText();
-    refreshDevices();
-
-    std::wstring status = L"Загружен конфиг: " + policyPath;
-    if (repaired) {
-        status += L" (создан новый пустой allow.json)";
-    }
     if (profileUsers_.empty()) {
-        status += L". Профили пользователей не найдены.";
+        updateStatus(L"На компьютере не найдены пользовательские профили Windows.");
     }
-    updateStatus(status.c_str());
+    else {
+        updateStatus(L"Профили Windows загружены. Выберите пользователя из списка.");
+        SetFocus(assignUserEdit_);
+        ComboBox_ShowDropdown(assignUserEdit_, TRUE);
+    }
 }
 
 void MainWindow::openPolicyFile() {
-    if (externalPolicyEdit_) return;
+    if (externalPolicyEdit_ || adminPolicyUser_.empty()) return;
     if (!kAdminBuild) {
         return;
     }

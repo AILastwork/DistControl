@@ -49,7 +49,7 @@ private:
     void markAdminAccessDirty();
     void updateAdminSaveState();
     bool wasDeviceAllowedAtLoad(const DeviceViewModel& device) const;
-    void loadProfilesAndPolicyFromComputer();
+    void loadComputerProfiles();
     void loadProfilesForComputer(const std::wstring& computerName);
     void finishComputerLoad();
     bool selectAdminUserProfile(const std::wstring& userName, bool refreshDeviceList);
@@ -186,8 +186,6 @@ private:
     std::wstring loadedPolicyUser_;
     std::vector<UserProfileEntry> pendingProfileUsers_;
     std::wstring pendingComputerName_;
-    std::wstring pendingComputerUser_;
-    std::wstring pendingComputerPolicyPath_;
     std::wstring pendingComputerError_;
     std::wstring pendingTokenActionStatus_;
     std::wstring pendingTokenActionError_;
@@ -196,7 +194,6 @@ private:
     std::wstring pendingTokenActionProgressText_;
     size_t pendingTokenActionProgressStep_ = 0;
     size_t pendingTokenActionProgressTotal_ = 0;
-    bool pendingComputerPolicyRepaired_ = false;
     bool pendingTokenActionConnect_ = false;
     bool pendingTokenActionVpnError_ = false;
     DeviceViewModel pendingVpnFailureDevice_;
@@ -230,6 +227,7 @@ private:
     bool suppressAdminUserChange_ = false;
     bool externalPolicyEdit_ = false;
     std::wstring activeAdminComputer_;
+    std::wstring adminPolicyUser_;
     std::wstring externalComputerName_;
     std::wstring externalUserName_;
     int sortColumn_ = 0;

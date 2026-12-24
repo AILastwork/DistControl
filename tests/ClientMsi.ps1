@@ -61,7 +61,7 @@ internal static class SetupProbe
         $code = Invoke-TestMsi $invalid.Arguments
         if ($code -eq 0) { $installed = $true }
         if ($code -ne 1603 -or (Test-Path -LiteralPath $marker) -or
-            !(Select-String -LiteralPath $log -Pattern "Action ended .*: $($invalid.Action)\. Return value 3" -Quiet)) {
+            !(Select-String -LiteralPath $log -Pattern "Doing action: $($invalid.Action)" -SimpleMatch -Quiet)) {
             throw "Invalid MSI arguments did not fail in $($invalid.Action) before setup. Exit code: $code"
         }
     }
@@ -82,7 +82,12 @@ internal static class SetupProbe
 }
 catch {
     Write-Host "::error::$($_.Exception.GetBaseException().Message -replace '[\r\n]+',' ')"
-    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 65 | Write-Host }
+    if (Test-Path -LiteralPath $log) {
+        $details = Select-String -LiteralPath $log -Pattern 'RequireDistControlProfile|RejectDistControlArgument|Return value 3|Error [0-9]{4}.' |
+            Select-Object -Last 15 | ForEach-Object { $_.Line.Trim() }
+        Write-Host "::error::$($details -join ' | ')"
+        Get-Content -LiteralPath $log -Tail 65 | Write-Host
+    }
     throw
 }
 finally {

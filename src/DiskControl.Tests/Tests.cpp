@@ -34,6 +34,11 @@ void require(bool condition, const char* message) {
 }
 
 void testWmiProfileLookup() {
+    for (const auto* sid : {L"S-1-5-18", L"S-1-5-19", L"S-1-5-20", L"S-1-5-21-1-2-3-1001.bak"}) {
+        require(!WindowsProfileLookup::isUserProfileSid(sid), "System and invalid SIDs must be excluded from profile selection.");
+    }
+    require(WindowsProfileLookup::isUserProfileSid(L"S-1-5-21-1-2-3-1001"),
+        "A Windows user SID must be available to the administrator.");
     std::wstring path = L"invalid";
     HRESULT result = WindowsProfileLookup::readWmiProfilePath(L".", L"S-1-5-18' OR FALSE", path);
     require(result == E_INVALIDARG && path.empty(), "Reject an invalid SID before querying WMI.");
