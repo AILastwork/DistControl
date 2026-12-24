@@ -51,6 +51,11 @@
     <CustomAction
         Id="RejectDistControlArgument"
         Error="Параметры установки DistControl не могут содержать кавычки или обратные косые черты." />
+    <SetProperty Id="DistControlSetupArguments"
+                 Value="[DISTCONTROLTARGETUSERSID]|[DISTCONTROLSERVERURL]|[DISTCONTROLENSUREUSER]"
+                 Before="RejectDistControlArgument" Sequence="execute">
+      NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE
+    </SetProperty>
 
     <CustomAction
         Id="RunDistControlSetup"
@@ -73,11 +78,7 @@
         NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE AND NOT DISTCONTROLTARGETUSERSID
       </Custom>
       <Custom Action="RejectDistControlArgument" Before="InstallValidate"><![CDATA[
-        NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE AND (
-          DISTCONTROLTARGETUSERSID >< DistControlQuote OR DISTCONTROLTARGETUSERSID >< DistControlBackslash OR
-          DISTCONTROLSERVERURL >< DistControlQuote OR DISTCONTROLSERVERURL >< DistControlBackslash OR
-          DISTCONTROLENSUREUSER >< DistControlQuote OR DISTCONTROLENSUREUSER >< DistControlBackslash
-        )
+        DistControlSetupArguments >< DistControlQuote OR DistControlSetupArguments >< DistControlBackslash
       ]]></Custom>
       <Custom Action="RunDistControlSetup" After="InstallFiles">NOT REMOVE AND NOT ACTION="ADMIN" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="RunDistControlUninstall" Before="RemoveFiles">REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE AND NOT DISTCONTROLCLIENTREMOVED</Custom>
@@ -95,6 +96,7 @@
       <DialogRef Id="ExitDialog" />
       <DialogRef Id="ProgressDlg" />
       <DialogRef Id="UserExit" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return">1</Publish>
       <Dialog Id="SelectDistControlProfile" Width="370" Height="180" Title="Установка клиента DistControl">
         <Control Id="Heading" Type="Text" X="16" Y="12" Width="338" Height="14"
                  Text="Выберите профиль Windows для установки." />
