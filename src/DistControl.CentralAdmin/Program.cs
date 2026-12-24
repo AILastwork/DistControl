@@ -409,7 +409,16 @@ namespace DistControl.CentralAdmin
             statusLabel.Spring = true;
             statusLabel.TextAlign = ContentAlignment.MiddleLeft;
             statusLabel.AutoToolTip = true;
-            statusLabel.Text = "Windows  ·  " + ActorName();
+            string localComputer = Environment.MachineName;
+            string localAccount = ActorName();
+            string localPrefix = localComputer + "\\";
+            statusStrip.Items.Add(new ToolStripStatusLabel("Этот ПК  " + localComputer)
+            {
+                BorderSides = ToolStripStatusLabelBorderSides.Right,
+                Padding = new Padding(2, 0, 8, 0)
+            });
+            statusLabel.Text = "Пользователь  " + (localAccount.StartsWith(localPrefix, StringComparison.OrdinalIgnoreCase)
+                ? localAccount.Substring(localPrefix.Length) : localAccount);
             statusStrip.Items.Add(statusLabel);
             statusStrip.Items.Add(new ToolStripStatusLabel(DistControl.VersionFooter.Text));
             statusStrip.Dock = DockStyle.Fill;

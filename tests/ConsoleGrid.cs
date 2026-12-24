@@ -122,6 +122,9 @@ internal static class ConsoleGrid
             Window.GetField("settingsPath", Instance).SetValue(form, path);
             form.Show();
             Application.DoEvents();
+            var footer = (StatusStrip)Window.GetField("statusStrip", Instance).GetValue(form);
+            if (!footer.Items.Cast<ToolStripItem>().Any(item => item.Text == "Этот ПК  " + Environment.MachineName))
+                throw new Exception("The console footer must label the local computer separately from the Windows account.");
             var title = (Label)Window.GetField("sectionHeading", Instance).GetValue(form);
             var views = (Panel)Window.GetField("workspace", Instance).GetValue(form);
             string[] names = { "Overview", "Computers", "Tokens", "Requests", "Updates", "Server" };
