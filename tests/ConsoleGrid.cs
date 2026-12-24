@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Windows.Forms;
 using DistControl.CentralAdmin;
@@ -15,12 +16,20 @@ internal static class ConsoleGrid
         return Window.GetMethod(method, Instance).Invoke(form, null);
     }
 
+    private static void ShowSection(Form form, string section)
+    {
+        var method = Window.GetMethod("ShowSection", Instance);
+        object value = Enum.Parse(method.GetParameters()[0].ParameterType, section);
+        method.Invoke(form, new[] { value });
+    }
+
     private static void TestLayout(string path, bool reopen)
     {
         using (var form = (Form)Activator.CreateInstance(Window))
         {
             Window.GetField("settingsPath", Instance).SetValue(form, path);
             if (reopen) Invoke(form, "LoadSettings");
+            ShowSection(form, "Computers");
             var clients = (List<ClientSummary>)Window.GetField("clients", Instance).GetValue(form);
             var grid = (DataGridView)Window.GetField("clientsGrid", Instance).GetValue(form);
             grid.BindingContext = new BindingContext();
@@ -35,9 +44,10 @@ internal static class ConsoleGrid
                 grid.Columns[1].Width = 213;
                 grid.Columns[2].DisplayIndex = 0;
             }
-            grid.CurrentCell = grid.Rows[91].Cells[1];
             form.Show();
             Application.DoEvents();
+            grid.CurrentCell = grid.Rows[91].Cells[1];
+            grid.Rows[91].Selected = true;
             grid.HorizontalScrollingOffset = 250;
             int horizontal = grid.HorizontalScrollingOffset;
             int firstRow = grid.FirstDisplayedScrollingRowIndex;
@@ -55,6 +65,20 @@ internal static class ConsoleGrid
                     throw new Exception("T049: viewport moved during refresh");
             }
             if (!reopen) Invoke(form, "SaveSettings");
+
+            var identity = (Label)Window.GetField("clientIdentity", Instance).GetValue(form);
+            if (!identity.Text.Contains("profile91") || !identity.Text.Contains("PC45"))
+                throw new Exception("The card does not identify the selected PC and profile.");
+            var search = (TextBox)Window.GetField("clientSearch", Instance).GetValue(form);
+            search.Text = "PC49 profile99";
+            if (grid.Rows.Count != 1 || Convert.ToString(grid.Rows[0].Cells["Id"].Value) != "id99" ||
+                grid.CurrentRow != null)
+                throw new Exception("Filtering must not silently change the target of a computer action.");
+            search.Clear();
+            var state = (ComboBox)Window.GetField("clientFilter", Instance).GetValue(form);
+            state.SelectedIndex = 1;
+            if (grid.Rows.Count != 0)
+                throw new Exception("A computer with a live profile was marked offline.");
         }
     }
 
@@ -91,6 +115,56 @@ internal static class ConsoleGrid
             throw new Exception("VPN creation must preserve the chosen computer and owner SID.");
     }
 
+    private static void TestWorkspace(string path)
+    {
+        using (var form = (Form)Activator.CreateInstance(Window))
+        {
+            Window.GetField("settingsPath", Instance).SetValue(form, path);
+            form.Show();
+            Application.DoEvents();
+            var title = (Label)Window.GetField("sectionHeading", Instance).GetValue(form);
+            var views = (Panel)Window.GetField("workspace", Instance).GetValue(form);
+            string[] names = { "Overview", "Computers", "Tokens", "Requests", "Updates", "Server" };
+            string[] labels = { "Обзор", "Компьютеры", "Токены", "Заявки", "Обновления", "Сервер" };
+            if (views.Controls.Count != names.Length || title.Text != labels[0])
+                throw new Exception("The console must start in a workspace with six sections.");
+            for (int i = 0; i < names.Length; i++)
+            {
+                ShowSection(form, names[i]);
+                if (title.Text != labels[i] || views.Controls.Cast<Control>().Count(view => view.Visible) != 1)
+                    throw new Exception("Sidebar navigation must show exactly one labelled workspace.");
+            }
+            var tokenTabs = (TabControl)Window.GetField("tokenTabs", Instance).GetValue(form);
+            var usage = (TabPage)Window.GetField("historyPage", Instance).GetValue(form);
+            var countdown = (Timer)Window.GetField("countdown", Instance).GetValue(form);
+            ShowSection(form, "Tokens");
+            tokenTabs.SelectedIndex = 0;
+            if (!countdown.Enabled) throw new Exception("Active tokens stopped updating after navigation.");
+            tokenTabs.SelectedTab = usage;
+            if (countdown.Enabled) throw new Exception("The countdown should run only on the active sessions screen.");
+            var source = (ComboBox)Window.GetField("historySource", Instance).GetValue(form);
+            var serverHistory = (DataGridView)Window.GetField("historyGrid", Instance).GetValue(form);
+            var agentJournal = (DataGridView)Window.GetField("logsGrid", Instance).GetValue(form);
+            source.SelectedIndex = 1;
+            if (!agentJournal.Visible || serverHistory.Visible) throw new Exception("The source selector did not switch to the agent journal.");
+            source.SelectedIndex = 0;
+            if (!serverHistory.Visible || agentJournal.Visible) throw new Exception("The source selector did not switch to server sessions.");
+            var filters = Window.GetMethod("MatchesUsageFilter", Instance);
+            var search = (TextBox)Window.GetField("historySearch", Instance).GetValue(form);
+            var from = (DateTimePicker)Window.GetField("historyFrom", Instance).GetValue(form);
+            var to = (DateTimePicker)Window.GetField("historyTo", Instance).GetValue(form);
+            search.Text = "Петров PC2";
+            from.Value = new DateTime(2026, 6, 10);
+            to.Value = new DateTime(2026, 6, 11);
+            from.Checked = to.Checked = true;
+            var values = new[] { "Петров Иван", "PC2", "Токен" };
+            if (!(bool)filters.Invoke(form, new object[] { "p2", new DateTime(2026, 6, 11, 23, 59, 59), values }) ||
+                (bool)filters.Invoke(form, new object[] { "p2", new DateTime(2026, 6, 12), values }) ||
+                (bool)filters.Invoke(form, new object[] { "p2", new DateTime(2026, 6, 11), new[] { "Иванов", "PC2" } }))
+                throw new Exception("Usage search must honor all terms and include the final day.");
+        }
+    }
+
     [STAThread]
     public static void Main()
     {
@@ -102,6 +176,7 @@ internal static class ConsoleGrid
             if (!File.Exists(settings)) throw new Exception("T049: settings not persisted");
             TestLayout(settings, true);
             TestCheckedProfiles(settings);
+            TestWorkspace(settings);
             string book = Path.Combine(root, "history.xlsx");
             Window.GetMethod("WriteWorkbook", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null,
                 new object[] { book, new List<string[]> { new[] { "=1+1", "Тест & <данные>" } } });

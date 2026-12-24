@@ -43,7 +43,7 @@ private:
     void openPolicyFile();
     void saveCheckedDevicesForUser();
     void refreshAccessForEditedUser();
-    bool confirmDiscardAdminChanges();
+    bool confirmLeaveAdminChanges();
     void captureAdminAccessState(const std::wstring& userName, const std::wstring& revision);
     void invalidateAdminAccessState();
     void markAdminAccessDirty();

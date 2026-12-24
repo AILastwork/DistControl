@@ -11,9 +11,20 @@ namespace DistControl.CentralAdmin
 {
     internal sealed partial class MainForm
     {
+        private TextBox diagnosticComputer;
+        private TextBox diagnosticSid;
+
+        private void OpenDiagnostics(ClientSummary client)
+        {
+            diagnosticComputer.Text = client.MachineName;
+            diagnosticSid.Text = client.ProfileSid;
+            serverTabs.SelectedIndex = 0;
+            ShowSection(Section.Server);
+        }
+
         private TabPage BuildServerPage()
         {
-            var page = new TabPage("Сервер") { AutoScroll = true };
+            var page = new TabPage("Адрес и подключение ПК") { AutoScroll = true };
             var url = new TextBox { Left = 168, Top = 17, Width = 475 };
             serverText.TextChanged += delegate { url.Text = serverText.Text; };
             var connect = new Button { Left = 655, Top = 15, Width = 126, Text = "Подключиться" };
@@ -30,8 +41,8 @@ namespace DistControl.CentralAdmin
                 serverText.Text = url.Text.Trim();
                 await PublishAddressAsync();
             };
-            var computer = new TextBox { Left = 168, Top = 112, Width = 475 };
-            var sid = new TextBox { Left = 168, Top = 148, Width = 475 };
+            var computer = diagnosticComputer = new TextBox { Left = 168, Top = 112, Width = 475 };
+            var sid = diagnosticSid = new TextBox { Left = 168, Top = 148, Width = 475 };
             var search = new Button { Left = 655, Top = 146, Width = 126, Text = "Выбрать в АД…" };
             search.Click += delegate
             {
@@ -118,6 +129,11 @@ namespace DistControl.CentralAdmin
                 changeSource, check, repair, new Label { Left = 16, Top = 278, Width = 765, Height = 34,
                     Text = "Требуются доступный WinRM, права администратора на ПК и существующий профиль сотрудника." }, status
             });
+            page.Size = new System.Drawing.Size(795, 475);
+            foreach (Control field in new Control[] { url, computer, sid, pkg, status })
+                field.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            foreach (Control button in new Control[] { connect, search, browse })
+                button.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             return page;
         }
 

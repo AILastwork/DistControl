@@ -51,7 +51,8 @@ namespace DistControl.CentralAdmin
                     historyRows = rows;
                     historySearch.Text = item.Endpoint;
                     FilterHistory();
-                    tabs.SelectedTab = historyPage;
+                    historySource.SelectedIndex = 0;
+                    ShowTokenView(historyPage);
                 }
                 catch (Exception error) { ShowError(error); }
             };

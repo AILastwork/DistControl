@@ -182,6 +182,7 @@ namespace DistControl.CentralAdmin
 
     internal sealed class TokenSession
     {
+        public string ClientId = "";
         public string User = "";
         public string Employee = "";
         public string Computer = "";
@@ -293,7 +294,6 @@ namespace DistControl.CentralAdmin
         private readonly DataGridView auditGrid = NewGrid();
         private readonly TabPage overview = new TabPage("Обзор");
         private readonly DataGridView overviewGrid = NewGrid();
-        private readonly ComboBox overviewFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 180 };
         private readonly Label overviewInfo = new Label { AutoSize = true, Padding = new Padding(4, 6, 0, 0) };
         private List<ClientSummary> overviewClients = new List<ClientSummary>();
         private bool loadingOverview;
@@ -304,8 +304,8 @@ namespace DistControl.CentralAdmin
         private readonly Stopwatch snapshotAge = new Stopwatch();
         private readonly Stopwatch sessionPoll = new Stopwatch();
         private bool loadingSessions;
-        private readonly TabControl tabs = new TabControl();
-        private TabPage logsPage;
+        private readonly ComboBox updateFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 150, AccessibleName = "Фильтр обновлений" };
         private readonly StatusStrip statusStrip = new StatusStrip();
         private readonly ToolStripStatusLabel statusLabel = new ToolStripStatusLabel();
         private readonly TextBox updateVersion = new TextBox();
@@ -333,9 +333,11 @@ namespace DistControl.CentralAdmin
         {
             Text = "DistControl Admin - центральное управление";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(980, 620);
+            MinimumSize = new Size(1030, 660);
             Size = new Size(1250, 760);
             Font = new Font("Segoe UI", 9F);
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
             string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             settingsPath = Path.Combine(localAppData, "DistControlCentralAdmin", "settings.json");
             legacySettingsPath = Path.Combine(localAppData, "DistControl", "central-admin.json");
@@ -371,6 +373,7 @@ namespace DistControl.CentralAdmin
             connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
             connection.Controls.Add(new Label { Text = "Сервер:", AutoSize = true, Anchor = AnchorStyles.Left }, 0, 0);
             serverText.Dock = DockStyle.Fill;
+            serverText.TextChanged += delegate { UpdateConnectionStatus(); };
             connection.Controls.Add(serverText, 1, 0);
             connection.Controls.Add(new Label
             {
@@ -382,15 +385,13 @@ namespace DistControl.CentralAdmin
             connectButton.Dock = DockStyle.Fill;
             connectButton.Click += async delegate { await ConnectAsync(); };
             connection.Controls.Add(connectButton, 3, 0);
-            connection.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145));
-            Button publish = new Button { Text = "Файл адресов…", Dock = DockStyle.Fill };
-            publish.Click += async delegate { await PublishAddressAsync(); };
-            connection.Controls.Add(publish, 4, 0);
+            connection.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            connection.Controls.Add(connectionStatus, 4, 0);
             root.Controls.Add(connection, 0, 0);
 
             operationPanel.Dock = DockStyle.Fill;
             operationPanel.Padding = new Padding(10, 5, 10, 5);
-            operationPanel.BackColor = SystemColors.ControlLight;
+            operationPanel.BackColor = SystemInformation.HighContrast ? SystemColors.Control : Color.FromArgb(234, 241, 245);
             TableLayoutPanel operationLayout = new TableLayoutPanel();
             operationLayout.Dock = DockStyle.Fill;
             operationLayout.ColumnCount = 2;
@@ -409,13 +410,19 @@ namespace DistControl.CentralAdmin
             operationPanel.Controls.Add(operationLayout);
             root.Controls.Add(operationPanel, 0, 1);
 
-            tabs.Dock = DockStyle.Fill;
-            tabs.TabPages.Add(BuildClientsPage());
-            tabs.TabPages.Add(BuildEnrollmentsPage());
-            tabs.TabPages.Add(BuildHubsPage());
-            tabs.TabPages.Add(BuildLogsPage());
-            tabs.TabPages.Add(BuildUpdatesPage());
-            tabs.TabPages.Add(BuildAuditPage());
+            BuildWorkspace(root);
+
+            statusLabel.Spring = true;
+            statusLabel.TextAlign = ContentAlignment.MiddleLeft;
+            statusLabel.AutoToolTip = true;
+            statusStrip.Items.Add(statusLabel);
+            statusStrip.Items.Add(new ToolStripStatusLabel(DistControl.VersionFooter.Text));
+            statusStrip.Dock = DockStyle.Fill;
+            root.Controls.Add(statusStrip, 0, 3);
+        }
+
+        private void BuildSessionsPage()
+        {
             sessionsGrid.Columns.Add("PC", "Компьютер");
             sessionsGrid.Columns.Add("User", "Пользователь");
             sessionsGrid.Columns.Add("Token", "Токен");
@@ -433,20 +440,11 @@ namespace DistControl.CentralAdmin
             actions.Items.Add("Продлить на…", null, async delegate { await ChangePeriodAsync(true); });
             actions.Items.Add("Задать остаток…", null, async delegate { await ChangePeriodAsync(false); });
             sessionsPage.Controls.Add(actions);
-            tabs.TabPages.Add(sessionsPage);
-            tabs.TabPages.Add(BuildHistoryPage());
-            tabs.TabPages.Add(BuildAssignmentsPage());
-            var summary = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
-            overviewFilter.Items.AddRange(new object[] { "Все профили", "На связи", "Нет связи", "С ошибками", "Ждут политику" });
-            overviewFilter.SelectedIndex = 0;
-            overviewFilter.SelectedIndexChanged += delegate { BindOverview(); };
-            var refreshOverview = new Button { Text = "Обновить", AutoSize = true };
-            refreshOverview.Click += async delegate { await LoadOverviewAsync(); };
-            summary.Controls.AddRange(new Control[] { overviewFilter, refreshOverview, overviewInfo });
-            overview.Controls.Add(overviewGrid);
-            overview.Controls.Add(summary);
-            tabs.TabPages.Add(overview);
-            var settings = new TabPage("Настройки");
+        }
+
+        private TabPage BuildServerSettings()
+        {
+            var settings = new TabPage("Таймеры и резервные копии");
             var timers = new Button { Left = 16, Top = 16, Width = 260, Height = 38, Text = "Таймеры · общий лимит…" };
             timers.Click += async delegate { await EditTimerAsync(true); };
             settings.Controls.Add(timers);
@@ -468,71 +466,12 @@ namespace DistControl.CentralAdmin
             var schedule = new Button { Left = 16, Top = 120, Width = 260, Height = 38, Text = "Расписание резервных копий…" };
             schedule.Click += async delegate { await EditBackupScheduleAsync(); };
             settings.Controls.Add(schedule);
-            tabs.TabPages.Add(settings);
-            tabs.TabPages.Add(BuildServerPage());
-            tabs.Selected += async delegate
-            {
-                countdown.Enabled = tabs.SelectedTab == sessionsPage;
-                if (countdown.Enabled) await RefreshSessionsAsync();
-                if (tabs.SelectedTab == overview) await LoadOverviewAsync();
-            };
-            countdown.Tick += async delegate
-            {
-                RenderCountdown();
-                if (!sessionPoll.IsRunning || sessionPoll.Elapsed.TotalSeconds >= 15) await RefreshSessionsAsync();
-            };
-            root.Controls.Add(tabs, 0, 2);
-
-            statusLabel.Spring = true;
-            statusLabel.TextAlign = ContentAlignment.MiddleLeft;
-            statusLabel.AutoToolTip = true;
-            statusStrip.Items.Add(statusLabel);
-            statusStrip.Items.Add(new ToolStripStatusLabel(DistControl.VersionFooter.Text));
-            statusStrip.Dock = DockStyle.Fill;
-            statusLabel.Text = "Сервер не подключён";
-            root.Controls.Add(statusStrip, 0, 3);
+            return settings;
         }
 
-        private TabPage BuildClientsPage()
+        private Control BuildEnrollmentsPage()
         {
-            TabPage page = new TabPage("Компьютеры");
-            ToolStrip tools = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
-            ToolStripButton refresh = new ToolStripButton("Обновить");
-            ToolStripButton edit = new ToolStripButton("Изменить доступы и VPN");
-            ToolStripButton import = new ToolStripButton("Восстановить allow.json");
-            ToolStripButton timer = new ToolStripButton("Таймер");
-            timer.Click += async delegate { await EditTimerAsync(); };
-            ToolStripButton logs = new ToolStripButton("Показать журнал токенов");
-            ToolStripButton disconnect = new ToolStripButton("Принудительно отключить токены");
-            ToolStripButton delete = new ToolStripButton("Удалить компьютер");
-            refresh.Click += async delegate { await RefreshClientsWithFeedbackAsync(); };
-            edit.Click += async delegate { await EditPolicyAsync(); };
-            import.Click += async delegate { await ImportPolicyAsync(); };
-            logs.Click += async delegate { await RefreshLogsAsync(true); };
-            disconnect.Click += async delegate { await ForceDisconnectAsync(); };
-            delete.Click += async delegate { await DeleteClientAsync(); };
-            tools.Items.Add(refresh);
-            tools.Items.Add(new ToolStripSeparator());
-            tools.Items.Add(edit);
-            tools.Items.Add("Найти пользователя…", null, delegate { ProfilePicker.Show(this, "", serverText.Text.Trim()); });
-            tools.Items.Add(import);
-            var history = new ToolStripButton("История доступов");
-            history.Click += async delegate { await ImportPolicyAsync(true); };
-            tools.Items.Add(history);
-            tools.Items.Add(timer);
-            tools.Items.Add(logs);
-            tools.Items.Add(new ToolStripSeparator());
-            tools.Items.Add(disconnect);
-            tools.Items.Add(new ToolStripSeparator());
-            tools.Items.Add(delete);
-            page.Controls.Add(clientsGrid);
-            page.Controls.Add(tools);
-            return page;
-        }
-
-        private TabPage BuildEnrollmentsPage()
-        {
-            TabPage page = new TabPage("Заявки");
+            var page = new Panel();
             ToolStrip tools = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
             ToolStripButton refresh = new ToolStripButton("Обновить");
             ToolStripButton approve = new ToolStripButton("Разрешить выбранные");
@@ -550,20 +489,6 @@ namespace DistControl.CentralAdmin
             tools.Items.Add(clear);
             AddMarks(enrollmentsGrid, checkedRequests);
             page.Controls.Add(enrollmentsGrid);
-            page.Controls.Add(tools);
-            return page;
-        }
-
-        private TabPage BuildLogsPage()
-        {
-            TabPage page = new TabPage("Журнал токенов");
-            logsPage = page;
-            ToolStrip tools = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
-            ToolStripButton refresh = new ToolStripButton("Загрузить журнал");
-            refresh.Click += async delegate { await RefreshLogsAsync(); };
-            tools.Items.Add(refresh);
-            tools.Items.Add("Профили ПК…", null, delegate { ChooseJournalProfiles(); });
-            page.Controls.Add(logsGrid);
             page.Controls.Add(tools);
             return page;
         }
@@ -631,9 +556,9 @@ namespace DistControl.CentralAdmin
             return page;
         }
 
-        private TabPage BuildUpdatesPage()
+        private Control BuildUpdatesPage()
         {
-            TabPage page = new TabPage("Обновления");
+            var page = new Panel();
             TableLayoutPanel root = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3, ColumnCount = 1 };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 155));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
@@ -682,7 +607,11 @@ namespace DistControl.CentralAdmin
             updateSummaryLabel.Text = "Компьютеры ещё не загружены";
             tools.Items.Add(refresh);
             tools.Items.Add(new ToolStripSeparator());
-            tools.Items.Add(new ToolStripLabel("Отметьте галочками профили для обновления"));
+            updateFilter.Items.AddRange(new object[] { "Все обновления", "С ошибками" });
+            updateFilter.SelectedIndex = 0;
+            updateFilter.SelectedIndexChanged += delegate { BindUpdateClientsGrid(); };
+            tools.Items.Add(new ToolStripControlHost(updateFilter));
+            tools.Items.Add(new ToolStripLabel("Отметьте профили"));
             tools.Items.Add(updateSummaryLabel);
 
             AddMarks(updateClientsGrid, checkedUpdates);
@@ -695,7 +624,7 @@ namespace DistControl.CentralAdmin
 
         private TabPage BuildAuditPage()
         {
-            TabPage page = new TabPage("История изменений");
+            TabPage page = new TabPage("Действия администраторов");
             ToolStrip tools = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden, Dock = DockStyle.Top };
             ToolStripButton refresh = new ToolStripButton("Обновить");
             refresh.Click += async delegate { await RefreshAuditAsync(); };
@@ -810,11 +739,7 @@ namespace DistControl.CentralAdmin
 
         private void BindOverview()
         {
-            int filter = overviewFilter.SelectedIndex;
-            overviewGrid.DataSource = overviewClients.Where(c =>
-                filter == 0 || (filter == 1 && c.Online) || (filter == 2 && !c.Online) ||
-                (filter == 3 && !String.IsNullOrWhiteSpace(c.LastError)) ||
-                (filter == 4 && c.AppliedPolicyRevision != c.PolicyRevision)).Select(c => new
+            overviewGrid.DataSource = overviewClients.Select(c => new
                 {
                     Компьютер = c.MachineName, Профиль = c.UserName, Связь = c.Online ? "Есть" : "Нет",
                     Последняя_связь = LocalTime(c.LastSeenUtc), Клиент = c.AppVersion, Агент = c.AgentVersion,
@@ -822,6 +747,7 @@ namespace DistControl.CentralAdmin
                     Ревизия = c.PolicyRevision, Применена = c.AppliedPolicyRevision == c.PolicyRevision ? "Да" : "Нет",
                     Ошибка = c.LastError
                 }).ToList();
+            FormatGrid(overviewGrid, "overview");
         }
 
         private async Task LoadOverviewAsync()
@@ -839,10 +765,9 @@ namespace DistControl.CentralAdmin
                 });
                 if (source != api || IsDisposed) return;
                 overviewClients = result.Profiles;
-                var hosts = overviewClients.GroupBy(c => c.MachineName, StringComparer.OrdinalIgnoreCase).ToList();
-                int online = hosts.Count(g => g.Any(c => c.Online));
-                overviewInfo.Text = String.Format("ПК: {0}   Онлайн: {1}   Офлайн: {2}   Заявок: {3}   Активных сессий: {4}   На {5:T}",
-                    hosts.Count, online, hosts.Count - online, result.Pending, result.Open, DateTime.Now);
+                SetOverviewMetrics(OfflineComputers(overviewClients).Count, result.Pending, result.Open,
+                    overviewClients.Count(HasUpdateError));
+                overviewInfo.Text = "Обновлено " + DateTime.Now.ToString("T");
                 BindOverview();
             }
             catch (Exception error) { if (!IsDisposed) overviewInfo.Text = "Сводка устарела. " + error.GetBaseException().Message; }
@@ -958,14 +883,19 @@ namespace DistControl.CentralAdmin
                 if (IsDisposed) return;
                 api = target;
                 clients = loaded ?? new List<ClientSummary>();
+                SelectClientRow(null);
                 enrollmentsGrid.DataSource = null;
                 auditGrid.DataSource = null;
                 checkedRequests.Clear();
                 checkedUpdates.Clear();
                 journalProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                logSessions.Clear();
+                loadedLogProfiles.Clear();
                 logsGrid.DataSource = null;
                 overviewClients.Clear();
                 overviewInfo.Text = "";
+                SetOverviewMetrics(null, null, null, null);
+                UpdateConnectionStatus();
                 BindOverview();
                 assignments.Clear();
                 FilterAssignments();
@@ -976,8 +906,8 @@ namespace DistControl.CentralAdmin
                 SaveSettings();
                 BindClientsGrid();
                 BindUpdateClientsGrid();
-                if (tabs.SelectedTab == sessionsPage) await RefreshSessionsAsync();
-                if (tabs.SelectedTab == overview) await LoadOverviewAsync();
+                if (activeSection == Section.Tokens && tokenTabs.SelectedTab == sessionsPage) await RefreshSessionsAsync();
+                if (activeSection == Section.Overview && overviewTabs.SelectedTab == overview) await LoadOverviewAsync();
                 await RefreshEnrollmentsAsync();
                 await LoadHubsAsync(false);
                 updateStatusTimer.Start();
@@ -1016,46 +946,42 @@ namespace DistControl.CentralAdmin
             int horizontal = clientsGrid.HorizontalScrollingOffset;
             int firstRow = clientsGrid.FirstDisplayedScrollingRowIndex;
             CaptureGridLayout(clientsGrid, "clients");
-            string selectedId = clientsGrid.CurrentRow != null && clientsGrid.Columns.Contains("Id")
-                ? Convert.ToString(clientsGrid.CurrentRow.Cells["Id"].Value) : "";
-            clientsGrid.DataSource = clients.Select(delegate(ClientSummary c)
+            var selectedProfile = CurrentClientProfile();
+            string selectedId = selectedProfile == null ? null : selectedProfile.Id;
+            bindingClientRows = true;
+            try
             {
-                return new
+                clientsGrid.DataSource = FilteredClients().Select(delegate(ClientSummary c)
                 {
-                    Состояние = c.Online ? "В сети" : "Не в сети",
-                    Компьютер = c.MachineName,
-                    Пользователь = c.UserName,
-                    SID = c.ProfileSid,
-                    Установка = c.InstallationId,
-                    Таймер = c.TimerMinutes + " мин · " + (c.InheritedTimer ? "общий" : "профиль"),
-                    Программа = c.AppVersion,
-                    Агент = c.AgentVersion,
-                    Последняя_связь = LocalTime(c.LastSeenUtc),
-                    Политика = c.PolicyRevision == c.AppliedPolicyRevision ? "Применена" : "Ожидает применения",
-                    Обновление = c.UpdateStatus,
-                    USB_серверы = c.HubStatus,
-                    Команда = c.CommandStatus,
-                    Результат_команды = c.CommandResult,
-                    Ошибка = c.LastError,
-                    Id = c.Id
-                };
-            }).ToList();
-            FormatGrid(clientsGrid, "clients");
-            if (!String.IsNullOrWhiteSpace(selectedId) && clientsGrid.Columns.Contains("Id"))
-            {
-                foreach (DataGridViewRow row in clientsGrid.Rows)
-                    if (String.Equals(Convert.ToString(row.Cells["Id"].Value), selectedId,
-                        StringComparison.OrdinalIgnoreCase))
+                    return new
                     {
-                        row.Selected = true;
-                        clientsGrid.CurrentCell = row.Cells.Cast<DataGridViewCell>()
-                            .FirstOrDefault(delegate(DataGridViewCell cell) { return cell.Visible; });
-                        break;
-                    }
+                        Состояние = c.Online ? "В сети" : "Не в сети",
+                        Компьютер = c.MachineName,
+                        Пользователь = c.UserName,
+                        SID = c.ProfileSid,
+                        Установка = c.InstallationId,
+                        Таймер = c.TimerMinutes + " мин · " + (c.InheritedTimer ? "общий" : "профиль"),
+                        Программа = c.AppVersion,
+                        Агент = c.AgentVersion,
+                        Последняя_связь = LocalTime(c.LastSeenUtc),
+                        Политика = c.PolicyRevision == c.AppliedPolicyRevision ? "Применена" : "Ожидает применения",
+                        Обновление = c.UpdateStatus,
+                        USB_серверы = c.HubStatus,
+                        Команда = c.CommandStatus,
+                        Результат_команды = c.CommandResult,
+                        Ошибка = c.LastError,
+                        Id = c.Id
+                    };
+                }).ToList();
+                FormatGrid(clientsGrid, "clients");
+                ApplyClientColumns();
+                SelectClientRow(selectedId);
+                if (firstRow >= 0 && firstRow < clientsGrid.Rows.Count)
+                    clientsGrid.FirstDisplayedScrollingRowIndex = firstRow;
+                if (clientsGrid.Rows.Count > 0) clientsGrid.HorizontalScrollingOffset = horizontal;
             }
-            if (firstRow >= 0 && firstRow < clientsGrid.Rows.Count)
-                clientsGrid.FirstDisplayedScrollingRowIndex = firstRow;
-            clientsGrid.HorizontalScrollingOffset = horizontal;
+            finally { bindingClientRows = false; }
+            UpdateClientCard();
         }
 
         private async Task RefreshEnrollmentsWithFeedbackAsync()
@@ -1113,11 +1039,11 @@ namespace DistControl.CentralAdmin
                 {
                     string status = Convert.ToString(row.Cells["Состояние"].Value);
                     if (status.IndexOf("Отклонена", StringComparison.OrdinalIgnoreCase) >= 0)
-                        row.DefaultCellStyle.BackColor = Color.MistyRose;
+                        row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(251, 233, 232);
                     else if (status.IndexOf("Разрешена", StringComparison.OrdinalIgnoreCase) >= 0)
-                        row.DefaultCellStyle.BackColor = Color.Honeydew;
+                        row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(231, 246, 239);
                     else
-                        row.DefaultCellStyle.BackColor = Color.LightYellow;
+                        row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(252, 245, 228);
                 }
             }
             finally { refreshingEnrollments = false; }
@@ -1196,7 +1122,7 @@ namespace DistControl.CentralAdmin
 
         private async Task LoadHubsAsync(bool feedback)
         {
-            RequireApi();
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
             if (feedback) SetBusy(true, "Получаем список USB-серверов…");
             try
             {
@@ -1241,7 +1167,7 @@ namespace DistControl.CentralAdmin
 
         private async Task SaveHubsAsync()
         {
-            RequireApi();
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
             var entries = hubsText.Text.Split(new[] { ',', ';', '\r', '\n', '\t', ' ' }, StringSplitOptions.RemoveEmptyEntries);
             var normalized = new List<string>();
             foreach (string entry in entries)
@@ -1316,7 +1242,7 @@ namespace DistControl.CentralAdmin
         private void BindUpdateClientsGrid()
         {
             CaptureGridLayout(updateClientsGrid, "updates");
-            updateClientsGrid.DataSource = clients.Select(delegate(ClientSummary c)
+            updateClientsGrid.DataSource = clients.Where(c => updateFilter.SelectedIndex != 1 || HasUpdateError(c)).Select(delegate(ClientSummary c)
             {
                 return new
                 {
@@ -1333,7 +1259,8 @@ namespace DistControl.CentralAdmin
             }).ToList();
             FormatGrid(updateClientsGrid, "updates");
 
-            BindMarks(updateClientsGrid, checkedUpdates);
+            checkedUpdates.IntersectWith(clients.Select(c => c.Id));
+            BindMarks(updateClientsGrid, checkedUpdates, false);
             updateClientsGrid.ClearSelection();
             foreach (DataGridViewRow row in updateClientsGrid.Rows)
             {
@@ -1343,13 +1270,13 @@ namespace DistControl.CentralAdmin
                 if (!String.IsNullOrWhiteSpace(client.LastError) ||
                     (!String.IsNullOrWhiteSpace(client.UpdateStatus) &&
                      client.UpdateStatus.IndexOf("не установлено", StringComparison.OrdinalIgnoreCase) >= 0))
-                    row.DefaultCellStyle.BackColor = Color.MistyRose;
+                    row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(251, 233, 232);
                 else if (!String.IsNullOrWhiteSpace(client.DesiredVersion) && VersionsEquivalent(client.AppVersion, client.DesiredVersion))
-                    row.DefaultCellStyle.BackColor = Color.Honeydew;
+                    row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(231, 246, 239);
                 else if (!String.IsNullOrWhiteSpace(client.DesiredVersion))
-                    row.DefaultCellStyle.BackColor = Color.LightYellow;
+                    row.DefaultCellStyle.BackColor = SystemInformation.HighContrast ? SystemColors.Window : Color.FromArgb(252, 245, 228);
                 else if (!client.Online)
-                    row.DefaultCellStyle.ForeColor = Color.DimGray;
+                    row.DefaultCellStyle.ForeColor = SystemInformation.HighContrast ? SystemColors.WindowText : Muted;
             }
 
             int pending = clients.Count(delegate(ClientSummary c)
@@ -1706,15 +1633,25 @@ namespace DistControl.CentralAdmin
         private async Task RefreshLogsAsync(bool selectedComputer = false)
         {
             if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+            if (historyLoading) return;
+            if (selectedComputer)
+            {
+                var profile = SelectedClient();
+                if (profile == null) return;
+                historySearch.Clear();
+                historyFrom.Checked = historyTo.Checked = false;
+                SetJournalProfiles(new[] { profile.Id });
+                historySource.SelectedIndex = 1;
+                ShowTokenView(historyPage);
+            }
             var source = api;
             var scope = journalProfiles;
-            var targets = selectedComputer ? new[] { SelectedClient() }.Where(c => c != null).ToArray() :
-                clients.Where(c => InJournalScope(c.Id)).ToArray();
-            if (targets.Length == 0) return;
-            SetBusy(true, "Формируем журнал использования токенов…");
+            var targets = clients.Where(c => InJournalScope(c.Id)).ToArray();
+            if (targets.Length == 0) { SetOperationResult("Нет доступных профилей для загрузки журнала."); return; }
+            historyLoading = true;
+            historyResult.Text = "Загрузка журнала агента…";
             try
             {
-                CaptureGridLayout(logsGrid, "logs");
                 var sessions = await Task.Run(delegate
                 {
                     var built = new List<TokenSession>();
@@ -1722,34 +1659,20 @@ namespace DistControl.CentralAdmin
                     {
                         var records = source.Json<List<CentralLogRecord>>("GET",
                             "/api/v1/admin/logs?clientId=" + Uri.EscapeDataString(client.Id) + "&limit=5000", null);
-                        built.AddRange(BuildTokenSessions(records ?? new List<CentralLogRecord>(), client.MachineName));
+                        var profileSessions = BuildTokenSessions(records ?? new List<CentralLogRecord>(), client.MachineName);
+                        foreach (var session in profileSessions) session.ClientId = client.Id;
+                        built.AddRange(profileSessions);
                     }
                     ResolveEmployeeNames(built);
-                    return built.OrderByDescending(session => session.Connected).ToList();
+                    return built.OrderByDescending(session => session.Disconnected ?? session.Connected).ToList();
                 });
                 if (IsDisposed || source != api || scope != journalProfiles) return;
-                logsGrid.DataSource = sessions.Select(delegate(TokenSession session)
-                {
-                    return new
-                    {
-                        Сотрудник = session.Employee,
-                        Учётная_запись = session.User,
-                        Компьютер = session.Computer,
-                        Токен = session.Token,
-                        Endpoint = session.Endpoint,
-                        Подключён = SessionTime(session.Connected),
-                        Отключён = SessionTime(session.Disconnected),
-                        Длительность = SessionDuration(session),
-                        Сеть = session.Network,
-                        Состояние = session.Status
-                    };
-                }).ToList();
-                FormatGrid(logsGrid, "logs");
-                if (logsPage != null) tabs.SelectedTab = logsPage;
-                SetOperationResult("Журнал токенов сформирован: " + sessions.Count + " операций/сеансов.");
+                logSessions = sessions;
+                loadedLogProfiles = new HashSet<string>(targets.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
+                FilterHistory();
             }
             catch (Exception error) { ShowError(error); }
-            finally { SetBusy(false, null); }
+            finally { historyLoading = false; if (!IsDisposed) UpdateHistoryReport(); }
         }
 
         private static List<TokenSession> BuildTokenSessions(List<CentralLogRecord> records, string computer)
@@ -1979,7 +1902,7 @@ namespace DistControl.CentralAdmin
 
         private async Task RefreshAuditAsync()
         {
-            RequireApi();
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
             SetBusy(true, "Загружаем историю изменений…");
             try
             {
@@ -1993,7 +1916,7 @@ namespace DistControl.CentralAdmin
                     return new { Время = LocalTime(x.TimestampUtc), Администратор = x.Actor, Действие = x.Action, Объект = x.Target, Подробности = x.Details };
                 }).ToList();
                 FormatGrid(auditGrid, "audit");
-                SetOperationResult("История изменений загружена: " + (records == null ? 0 : records.Count) + " записей.");
+                SetOperationResult("Действия администраторов загружены: " + (records == null ? 0 : records.Count) + " записей.");
             }
             catch (Exception error) { ShowError(error); }
             finally { SetBusy(false, null); }
@@ -2001,7 +1924,7 @@ namespace DistControl.CentralAdmin
 
         private async Task PublishUpdateAsync()
         {
-            RequireApi();
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
             string version = updateVersion.Text.Trim();
             string path = updatePath.Text.Trim();
             if (version.Length == 0 || !File.Exists(path))
@@ -2035,7 +1958,7 @@ namespace DistControl.CentralAdmin
 
         private async Task AssignUpdateAsync()
         {
-            RequireApi();
+            if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
             CentralApi source = api;
             List<ClientSummary> selectedClients = SelectedUpdateClients();
             if (selectedClients.Count == 0) return;
@@ -2064,7 +1987,8 @@ namespace DistControl.CentralAdmin
 
         private List<ClientSummary> SelectedUpdateClients()
         {
-            List<ClientSummary> result = clients.Where(c => checkedUpdates.Contains(c.Id)).ToList();
+            List<ClientSummary> result = clients.Where(c => checkedUpdates.Contains(c.Id) &&
+                (updateFilter.SelectedIndex != 1 || HasUpdateError(c))).ToList();
             if (result.Count == 0)
                 MessageBox.Show(this, "Отметьте галочками компьютеры на вкладке «Обновления».",
                     "DistControl", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -2073,16 +1997,11 @@ namespace DistControl.CentralAdmin
 
         private ClientSummary SelectedClient()
         {
-            DataGridViewRow selectedRow = clientsGrid.SelectedRows.Count == 1
-                ? clientsGrid.SelectedRows[0]
-                : clientsGrid.CurrentRow;
-            if (selectedRow == null)
-            {
-                MessageBox.Show(this, "Выберите компьютер на вкладке «Компьютеры».", "DistControl", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                return null;
-            }
-            string id = Convert.ToString(selectedRow.Cells["Id"].Value);
-            return clients.FirstOrDefault(delegate(ClientSummary c) { return c.Id == id; });
+            var client = CurrentClientProfile();
+            if (client == null)
+                MessageBox.Show(this, "Выберите профиль на экране «Компьютеры».", "DistControl",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return client;
         }
 
         private void LoadSettings()
@@ -2119,6 +2038,7 @@ namespace DistControl.CentralAdmin
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            clientContextHint.Dispose();
             countdown.Dispose();
             updateStatusTimer.Stop();
             try { SaveSettings(); } catch { }
@@ -2127,7 +2047,7 @@ namespace DistControl.CentralAdmin
 
         private static DataGridView NewGrid()
         {
-            return new DataGridView
+            var grid = new DataGridView
             {
                 Dock = DockStyle.Fill,
                 ReadOnly = true,
@@ -2135,13 +2055,48 @@ namespace DistControl.CentralAdmin
                 AllowUserToDeleteRows = false,
                 AllowUserToOrderColumns = true,
                 AllowUserToResizeColumns = true,
+                AllowUserToResizeRows = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None,
                 SelectionMode = DataGridViewSelectionMode.FullRowSelect,
                 MultiSelect = false,
                 RowHeadersVisible = false,
+                ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
                 BackgroundColor = SystemColors.Window,
-                BorderStyle = BorderStyle.Fixed3D
+                BorderStyle = BorderStyle.FixedSingle,
+                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single
             };
+            grid.RowTemplate.Height = 28;
+            grid.DefaultCellStyle.Padding = new Padding(6, 1, 6, 1);
+            grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(6, 5, 6, 5);
+            if (!SystemInformation.HighContrast)
+            {
+                grid.EnableHeadersVisualStyles = false;
+                grid.GridColor = Color.FromArgb(228, 234, 240);
+                grid.ColumnHeadersDefaultCellStyle.BackColor = Color.FromArgb(232, 240, 245);
+                grid.ColumnHeadersDefaultCellStyle.ForeColor = Ink;
+                grid.DefaultCellStyle.ForeColor = Ink;
+                grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(214, 237, 239);
+                grid.DefaultCellStyle.SelectionForeColor = Ink;
+                grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+                grid.CellFormatting += FormatStatusCell;
+            }
+            return grid;
+        }
+
+        private static void FormatStatusCell(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.ColumnIndex < 0 || e.RowIndex < 0 || e.Value == null) return;
+            var grid = (DataGridView)sender;
+            string column = grid.Columns[e.ColumnIndex].Name;
+            string text = Convert.ToString(e.Value);
+            if ((column == "Ошибка" && !String.IsNullOrWhiteSpace(text)) ||
+                ((column == "Состояние" || column == "Этап" || column == "Remaining") &&
+                    (text.IndexOf("ошиб", StringComparison.OrdinalIgnoreCase) >= 0 || text == "Отклонена")))
+                e.CellStyle.ForeColor = Color.FromArgb(153, 43, 36);
+            else if ((column == "Состояние" && (text == "Не в сети" || text == "Ожидает решения")) ||
+                (column == "Связь" && text == "Нет") || (column == "Remaining" && text == "Нет связи"))
+                e.CellStyle.ForeColor = Color.FromArgb(131, 76, 19);
         }
 
         private void FormatGrid(DataGridView grid, string key)
@@ -2164,7 +2119,13 @@ namespace DistControl.CentralAdmin
             {
                 grid.AutoResizeColumns(DataGridViewAutoSizeColumnsMode.DisplayedCells);
                 foreach (DataGridViewColumn column in grid.Columns)
-                    if (column.Visible) column.Width = Math.Max(70, Math.Min(420, column.Width));
+                {
+                    if (!column.Visible) continue;
+                    if (column.Name == MarkColumn) { column.Width = 42; continue; }
+                    int minimum = column.Name == "Токен" || column.Name == "Пользователь" ||
+                        column.Name == "Профиль" || column.Name == "Сотрудник" ? 155 : 78;
+                    column.Width = Math.Max(minimum, Math.Min(420, column.Width));
+                }
                 return;
             }
 
@@ -2208,10 +2169,11 @@ namespace DistControl.CentralAdmin
             connectButton.Enabled = !busy;
             publishButton.Enabled = !busy;
             assignButton.Enabled = !busy;
+            UpdateClientCard();
             operationProgress.Visible = busy;
             if (busy)
             {
-                operationPanel.BackColor = Color.AliceBlue;
+                operationPanel.BackColor = SystemInformation.HighContrast ? SystemColors.Control : Color.FromArgb(231, 242, 250);
                 operationProgress.Style = determinate ? ProgressBarStyle.Continuous : ProgressBarStyle.Marquee;
                 operationProgress.MarqueeAnimationSpeed = determinate ? 0 : 25;
                 operationProgress.Value = 0;
@@ -2219,7 +2181,6 @@ namespace DistControl.CentralAdmin
             if (!String.IsNullOrWhiteSpace(text))
             {
                 operationLabel.Text = text;
-                statusLabel.Text = text;
             }
         }
 
@@ -2238,15 +2199,14 @@ namespace DistControl.CentralAdmin
                 ? "Загружаем обновление " + version + " на сервер: " + value + "%"
                 : "Файл загружен на 100%. Сервер проверяет и сохраняет пакет…";
             operationLabel.Text = text;
-            statusLabel.Text = text;
         }
 
         private void SetOperationResult(string text, bool error = false)
         {
             operationProgress.Visible = false;
-            operationPanel.BackColor = error ? Color.MistyRose : Color.Honeydew;
+            operationPanel.BackColor = SystemInformation.HighContrast ? SystemColors.Control :
+                error ? Color.FromArgb(251, 233, 232) : Color.FromArgb(234, 241, 245);
             operationLabel.Text = text;
-            statusLabel.Text = text;
         }
 
         private void RequireApi()

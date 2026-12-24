@@ -2059,7 +2059,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         return 0;
     case WM_CLOSE:
-        if (kAdminBuild && !confirmDiscardAdminChanges()) {
+        if (kAdminBuild && !confirmLeaveAdminChanges()) {
             return 0;
         }
         closing_ = true;
@@ -2266,20 +2266,22 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                 return 0;
             }
             const std::wstring requestedUser = getControlText(assignUserEdit_);
-            if (adminAccessDirty_ && lowerCopy(requestedUser) != lowerCopy(loadedPolicyUser_)) {
-                if (!confirmDiscardAdminChanges()) {
-                    suppressAdminUserChange_ = true;
-                    SetWindowTextW(assignUserEdit_, loadedPolicyUser_.c_str());
-                    suppressAdminUserChange_ = false;
-                    return 0;
-                }
+            if (lowerCopy(requestedUser) == lowerCopy(loadedPolicyUser_)) return 0;
+            if (adminAccessDirty_) {
+                // Save against the loaded profile even after the combo box has changed.
+                suppressAdminUserChange_ = true;
+                SetWindowTextW(assignUserEdit_, loadedPolicyUser_.c_str());
+                const bool proceed = confirmLeaveAdminChanges();
+                if (proceed) SetWindowTextW(assignUserEdit_, requestedUser.c_str());
+                suppressAdminUserChange_ = false;
+                if (!proceed) return 0;
             }
             selectAdminUserProfile(requestedUser, true);
             return 0;
         }
         switch (LOWORD(wParam)) {
         case IDC_REFRESH:
-            if (kAdminBuild && !confirmDiscardAdminChanges()) {
+            if (kAdminBuild && !confirmLeaveAdminChanges()) {
                 return 0;
             }
             refreshDevices();
@@ -2307,13 +2309,13 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             removeSelectedDeviceFromUser();
             return 0;
         case IDC_LOAD_COMPUTER:
-            if (!confirmDiscardAdminChanges()) {
+            if (!confirmLeaveAdminChanges()) {
                 return 0;
             }
             loadProfilesAndPolicyFromComputer();
             return 0;
         case IDC_OPEN_POLICY:
-            if (!confirmDiscardAdminChanges()) {
+            if (!confirmLeaveAdminChanges()) {
                 return 0;
             }
             openPolicyFile();
@@ -2346,6 +2348,7 @@ LRESULT MainWindow::handleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             return 0;
         case IDC_FIND_PROFILE:
             if (kAdminBuild) {
+                if (!confirmLeaveAdminChanges()) return 0;
                 wchar_t path[32768]{};
                 const DWORD length = GetModuleFileNameW(nullptr, path, static_cast<DWORD>(std::size(path)));
                 if (length == 0 || length >= std::size(path)) return 0;
@@ -2566,7 +2569,7 @@ void MainWindow::createControls() {
     vpnMappingsButton_ = CreateWindowW(L"BUTTON", L"Токены → VPN", adminActionStyle,
         0, 0, 0, 0, hwnd_, controlId(IDC_VPN_MAPPINGS), instance_, nullptr);
     if (kAdminBuild) {
-        adSearchButton_ = CreateWindowW(L"BUTTON", L"Поиск в АД / другой ПК…", adminActionStyle,
+        adSearchButton_ = CreateWindowW(L"BUTTON", L"Сменить профиль…", adminActionStyle,
             0, 0, 0, 0, hwnd_, controlId(IDC_FIND_PROFILE), instance_, nullptr);
     }
     usageReportButton_ = CreateWindowW(L"BUTTON", L"Отчёт по использованию…", adminActionStyle,
@@ -4086,9 +4089,10 @@ void MainWindow::sortByColumn(int column) {
 void MainWindow::updateHeaderText() {
     try {
         if (kAdminBuild) {
-            const std::wstring userName = getControlText(assignUserEdit_);
-            std::wstring text = L"Конфиг: " + service_.currentPolicyPath() +
-                L" | Пользователь: " + (userName.empty() ? L"(не указан)" : userName);
+            const std::wstring userName = adminAccessLoaded_ ? loadedPolicyUser_ : getControlText(assignUserEdit_);
+            const std::wstring computer = externalPolicyEdit_ ? externalComputerName_ : activeAdminComputer_;
+            std::wstring text = (computer.empty() ? currentComputerName() : computer) + L"  ·  " +
+                (userName.empty() ? L"(выберите профиль)" : userName) + L"  |  " + service_.currentPolicyPath();
             if (adminAccessDirty_) {
                 text += L" | НЕ СОХРАНЕНО";
             }
@@ -4207,21 +4211,46 @@ void MainWindow::refreshAccessForEditedUser() {
 #endif
 }
 
-bool MainWindow::confirmDiscardAdminChanges() {
+bool MainWindow::confirmLeaveAdminChanges() {
 #ifndef DISKCONTROL_ADMIN
     return true;
 #else
     if (!adminAccessDirty_) {
         return true;
     }
-    const int answer = MessageBoxW(
-        hwnd_,
-        L"Есть несохранённые изменения доступа. Отменить их и продолжить?",
-        L"DistControl Admin",
-        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
-    if (answer != IDYES) {
-        return false;
+    const TASKDIALOG_BUTTON actions[] = {
+        { IDYES, L"Сохранить доступ" },
+        { IDNO, L"Продолжить без сохранения" },
+        { IDCANCEL, L"Остаться в профиле" }
+    };
+    TASKDIALOGCONFIG dialog{};
+    dialog.cbSize = sizeof(dialog);
+    dialog.hwndParent = hwnd_;
+    dialog.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+    dialog.pszWindowTitle = L"DistControl Admin";
+    dialog.pszMainIcon = TD_WARNING_ICON;
+    dialog.pszMainInstruction = L"Доступы изменены";
+    const std::wstring profile = (externalPolicyEdit_ ? externalComputerName_ : activeAdminComputer_) +
+        L"  ·  " + loadedPolicyUser_;
+    dialog.pszContent = profile.c_str();
+    dialog.pButtons = actions;
+    dialog.cButtons = static_cast<UINT>(std::size(actions));
+    dialog.nDefaultButton = IDCANCEL;
+    int answer = IDCANCEL;
+    if (FAILED(TaskDialogIndirect(&dialog, &answer, nullptr, nullptr))) {
+        answer = MessageBoxW(hwnd_,
+            L"Есть несохранённые изменения доступа.\n\nДа — сохранить. Нет — продолжить без сохранения.",
+            L"DistControl Admin", MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
     }
+    if (answer == IDYES) {
+        saveCheckedDevicesForUser();
+        if (adminAccessDirty_) {
+            MessageBoxW(hwnd_, L"Изменения остались в редакторе. Проверьте сообщение в строке состояния.",
+                L"DistControl Admin", MB_OK | MB_ICONWARNING);
+        }
+        return !adminAccessDirty_;
+    }
+    if (answer != IDNO) return false;
     for (DeviceViewModel& device : allDevices_) {
         device.allowed = wasDeviceAllowedAtLoad(device);
     }

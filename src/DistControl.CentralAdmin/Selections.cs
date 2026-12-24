@@ -46,7 +46,7 @@ namespace DistControl.CentralAdmin
             };
         }
 
-        private static void BindMarks(DataGridView grid, HashSet<string> ids)
+        private static void BindMarks(DataGridView grid, HashSet<string> ids, bool prune = true)
         {
             if (!grid.Columns.Contains(MarkColumn) || !grid.Columns.Contains("Id")) return;
             var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -56,7 +56,7 @@ namespace DistControl.CentralAdmin
                 present.Add(id);
                 row.Cells[MarkColumn].Value = ids.Contains(id);
             }
-            ids.IntersectWith(present);
+            if (prune) ids.IntersectWith(present);
         }
 
         private bool InJournalScope(string clientId)
@@ -86,19 +86,21 @@ namespace DistControl.CentralAdmin
                 var apply = new Button { Left = 326, Top = 375, Width = 102, Text = "Применить", DialogResult = DialogResult.OK };
                 var cancel = new Button { Left = 438, Top = 375, Width = 102, Text = "Отмена", DialogResult = DialogResult.Cancel };
                 dialog.Controls.AddRange(new Control[] { new Label { Left = 12, Top = 9, Width = 532, Height = 38,
-                    Text = "Фильтр действует на журналы, активные токены и назначения.\r\nБез галочек — все профили. Журнал отдельного ПК можно открыть из «Компьютеры»." },
+                    Text = "Фильтр действует на использование, активные токены и назначения.\r\nБез галочек — все профили. Журнал отдельного ПК можно открыть из «Компьютеры»." },
                     list, apply, cancel });
                 dialog.AcceptButton = apply;
                 dialog.CancelButton = cancel;
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                journalProfiles = new HashSet<string>(list.CheckedIndices.Cast<int>().Select(i => profiles[i].Id),
-                    StringComparer.OrdinalIgnoreCase);
+                SetJournalProfiles(list.CheckedIndices.Cast<int>().Select(i => profiles[i].Id));
             }
+        }
+
+        private void SetJournalProfiles(IEnumerable<string> ids)
+        {
+            journalProfiles = new HashSet<string>(ids, StringComparer.OrdinalIgnoreCase);
             FilterHistory();
             FilterAssignments();
             ApplySessionScope();
-            logsGrid.DataSource = null;
-            SetOperationResult(journalProfiles.Count == 0 ? "Фильтр профилей снят." : "Отмечено профилей: " + journalProfiles.Count);
         }
 
         private void ApplySessionScope()

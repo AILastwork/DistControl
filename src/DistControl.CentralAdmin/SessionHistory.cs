@@ -23,7 +23,14 @@ namespace DistControl.CentralAdmin
             "Порт", "Начало UTC", "Конец UTC", "Длительность", "VPN", "Внешний IP", "Причина" };
         private List<HistoryRow> historyRows = new List<HistoryRow>();
         private readonly DataGridView historyGrid = NewGrid();
-        private readonly TextBox historySearch = new TextBox { Width = 200 };
+        private readonly TextBox historySearch = new TextBox { Width = 205, AccessibleName = "Поиск по токену, ПК или пользователю" };
+        private readonly ComboBox historySource = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 164, AccessibleName = "Источник записей" };
+        private readonly Label historyResult = new Label { Dock = DockStyle.Bottom, Height = 25, TextAlign = System.Drawing.ContentAlignment.MiddleLeft };
+        private List<TokenSession> logSessions = new List<TokenSession>();
+        private HashSet<string> loadedLogProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private bool historyLoading;
+        private bool AgentJournalSelected { get { return historySource.SelectedIndex == 1; } }
         private readonly DateTimePicker historyFrom = HistoryDate();
         private readonly DateTimePicker historyTo = HistoryDate();
 
@@ -33,67 +40,141 @@ namespace DistControl.CentralAdmin
                 ShowCheckBox = true, Checked = false };
         }
 
-        private readonly TabPage historyPage = new TabPage("Общий журнал");
+        private readonly TabPage historyPage = new TabPage("Использование токенов");
 
         private TabPage BuildHistoryPage()
         {
-            var page = historyPage;
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(0, 6, 0, 1) };
             var load = new Button { Text = "Загрузить", AutoSize = true };
             var export = new Button { Text = "Excel", AutoSize = true };
+            var reset = new Button { Text = "Сбросить", AutoSize = true };
+            var searchLabel = new Label { Text = "Поиск", AutoSize = true, Margin = new Padding(3, 7, 3, 0) };
+            historySource.Items.AddRange(new object[] { "Сеансы на сервере", "Журнал агента" });
+            historySource.SelectedIndex = 0;
             foreach (string header in HistoryHeaders) historyGrid.Columns.Add(header, header);
+            historyGrid.Columns[3].Width = 190;
             historyGrid.Columns[6].Width = historyGrid.Columns[7].Width = 145;
             historySearch.TextChanged += delegate { FilterHistory(); };
             historyFrom.ValueChanged += delegate { FilterHistory(); };
             historyTo.ValueChanged += delegate { FilterHistory(); };
+            historySource.SelectedIndexChanged += delegate { FilterHistory(); };
+            reset.Click += delegate
+            {
+                historySearch.Clear();
+                historyFrom.Checked = historyTo.Checked = false;
+                SetJournalProfiles(new string[0]);
+                FilterHistory();
+            };
             load.Click += async delegate
             {
-                CentralApi source = api;
-                if (source == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
-                load.Enabled = false;
-                try
-                {
-                    var profiles = clients.ToDictionary(c => c.Id);
-                    var rows = await Task.Run(() => ReadHistory(source, profiles));
-                    if (IsDisposed || source != api) return;
-                    historyRows = rows;
-                    FilterHistory();
-                }
-                catch (Exception error) { ShowError(error); }
-                finally { load.Enabled = true; }
+                if (AgentJournalSelected) await RefreshLogsAsync();
+                else await LoadHistoryAsync();
             };
             export.Click += async delegate
             {
+                DataGridView grid = AgentJournalSelected ? logsGrid : historyGrid;
+                if (grid.Rows.Count == 0) { SetOperationResult("Загрузите записи для экспорта."); return; }
                 using (var dialog = new SaveFileDialog { Filter = "Excel (*.xlsx)|*.xlsx", FileName = "DistControl.xlsx" })
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                    var values = historyGrid.Rows.Cast<DataGridViewRow>().Select(r => r.Cells.Cast<DataGridViewCell>()
-                        .Select(c => Convert.ToString(c.Value)).ToArray()).ToList();
+                    var columns = grid.Columns.Cast<DataGridViewColumn>().Where(c => c.Visible).OrderBy(c => c.DisplayIndex).ToArray();
+                    var headers = columns.Select(c => c.HeaderText).ToArray();
+                    var values = grid.Rows.Cast<DataGridViewRow>().Select(r => columns
+                        .Select(c => Convert.ToString(r.Cells[c.Index].Value)).ToArray()).ToList();
                     string path = dialog.FileName;
-                    try { await Task.Run(() => WriteWorkbook(path, values)); }
+                    try { await Task.Run(() => WriteWorkbookWithHeaders(path, headers, values)); }
                     catch (Exception error) { ShowError(error); }
                 }
             };
-            bar.Controls.AddRange(new Control[] { load, new Label { Text = "Поиск", AutoSize = true }, historySearch,
-                new Label { Text = "С (местн.)", AutoSize = true }, historyFrom, new Label { Text = "по", AutoSize = true }, historyTo, export, JournalFilterButton() });
-            page.Controls.Add(historyGrid);
-            page.Controls.Add(bar);
-            return page;
+            var dates = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+            dates.Controls.AddRange(new Control[] { new Label { Text = "С даты", AutoSize = true, Margin = new Padding(3, 7, 3, 0) },
+                historyFrom, new Label { Text = "по", AutoSize = true, Margin = new Padding(3, 7, 3, 0) },
+                historyTo, reset, export });
+            bar.Controls.AddRange(new Control[] { historySource, load, JournalFilterButton(), searchLabel, historySearch });
+            var grids = new Panel { Dock = DockStyle.Fill };
+            grids.Controls.Add(historyGrid);
+            grids.Controls.Add(logsGrid);
+            historyPage.Controls.Add(grids);
+            historyPage.Controls.Add(historyResult);
+            historyPage.Controls.Add(dates);
+            historyPage.Controls.Add(bar);
+            FilterHistory();
+            return historyPage;
+        }
+
+        private async Task LoadHistoryAsync()
+        {
+            CentralApi source = api;
+            if (source == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
+            if (historyLoading) return;
+            historyLoading = true;
+            historyResult.Text = "Загрузка сеансов…";
+            try
+            {
+                var profiles = clients.ToDictionary(c => c.Id);
+                var rows = await Task.Run(() => ReadHistory(source, profiles));
+                if (IsDisposed || source != api) return;
+                historyRows = rows;
+                FilterHistory();
+            }
+            catch (Exception error) { ShowError(error); }
+            finally { historyLoading = false; if (!IsDisposed) UpdateHistoryReport(); }
+        }
+
+        private bool MatchesUsageFilter(string clientId, DateTime? date, params string[] values)
+        {
+            if (!InJournalScope(clientId)) return false;
+            if (historyFrom.Checked && (!date.HasValue || date.Value.Date < historyFrom.Value.Date)) return false;
+            if (historyTo.Checked && (!date.HasValue || date.Value.Date > historyTo.Value.Date)) return false;
+            string[] terms = historySearch.Text.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+            return terms.All(term => values.Any(value => (value ?? "").IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
         private void FilterHistory()
         {
-            historyGrid.Rows.Clear();
-            string search = historySearch.Text.Trim();
-            foreach (var row in historyRows)
+            historyGrid.Visible = !AgentJournalSelected;
+            logsGrid.Visible = AgentJournalSelected;
+            if (AgentJournalSelected)
             {
-                if (!InJournalScope(row.ClientId)) continue;
-                if (historyFrom.Checked && row.LocalDate < historyFrom.Value.Date) continue;
-                if (historyTo.Checked && row.LocalDate > historyTo.Value.Date) continue;
-                if (search.Length > 0 && !String.Equals(row.Values[4] + "." + row.Values[5], search, StringComparison.OrdinalIgnoreCase) && !row.Values.Any(v => (v ?? "").IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
-                historyGrid.Rows.Add(row.Values);
+                CaptureGridLayout(logsGrid, "logs");
+                logsGrid.DataSource = logSessions.Where(session =>
+                    MatchesUsageFilter(session.ClientId, session.Connected ?? session.Disconnected,
+                        session.Employee, session.User, session.Computer, session.Token, session.Endpoint,
+                        session.Product, session.Network, session.Status)).Select(session => new
+                {
+                    Сотрудник = session.Employee,
+                    Учётная_запись = session.User,
+                    Компьютер = session.Computer,
+                    Токен = session.Token,
+                    Endpoint = session.Endpoint,
+                    Подключён = SessionTime(session.Connected),
+                    Отключён = SessionTime(session.Disconnected),
+                    Длительность = SessionDuration(session),
+                    Сеть = session.Network,
+                    Состояние = session.Status
+                }).ToList();
+                FormatGrid(logsGrid, "logs");
             }
-            SetOperationResult("Общий журнал: " + historyGrid.Rows.Count + " из " + historyRows.Count);
+            else
+            {
+                historyGrid.Rows.Clear();
+                foreach (var row in historyRows)
+                {
+                    var values = row.Values.Concat(new[] { row.Values[4] + "." + row.Values[5] }).ToArray();
+                    if (MatchesUsageFilter(row.ClientId, row.LocalDate, values)) historyGrid.Rows.Add(row.Values);
+                }
+            }
+            UpdateHistoryReport();
+        }
+
+        private void UpdateHistoryReport()
+        {
+            int shown = AgentJournalSelected ? logsGrid.Rows.Count : historyGrid.Rows.Count;
+            int loaded = AgentJournalSelected ? logSessions.Count : historyRows.Count;
+            historyResult.Text = "Показано " + shown + " из " + loaded + " загруженных записей   ·   " +
+                (journalProfiles.Count == 0 ? "Все профили" : "Профилей в фильтре " + journalProfiles.Count);
+            if (AgentJournalSelected && clients.Any(c => InJournalScope(c.Id) && !loadedLogProfiles.Contains(c.Id)))
+                historyResult.Text += "   ·   Загрузите журнал для текущего фильтра.";
         }
 
         private static List<HistoryRow> ReadHistory(CentralApi source, Dictionary<string, ClientSummary> profiles)
@@ -130,6 +211,11 @@ namespace DistControl.CentralAdmin
 
         private static void WriteWorkbook(string path, List<string[]> rows)
         {
+            WriteWorkbookWithHeaders(path, HistoryHeaders, rows);
+        }
+
+        private static void WriteWorkbookWithHeaders(string path, string[] headers, List<string[]> rows)
+        {
             string temp = path + "." + Guid.NewGuid().ToString("N");
             try
             {
@@ -144,13 +230,13 @@ namespace DistControl.CentralAdmin
                     using (var text = new StreamWriter(zip.CreateEntry("xl/_rels/workbook.xml.rels").Open()))
                         text.Write("<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='r1' Type='" + rel + "/worksheet' Target='worksheets/sheet1.xml'/></Relationships>");
                     using (var text = new StreamWriter(zip.CreateEntry("xl/workbook.xml").Open()))
-                        text.Write("<workbook xmlns='" + sheet + "' xmlns:r='" + rel + "'><sheets><sheet name='Журнал UTC' sheetId='1' r:id='r1'/></sheets></workbook>");
+                        text.Write("<workbook xmlns='" + sheet + "' xmlns:r='" + rel + "'><sheets><sheet name='Использование' sheetId='1' r:id='r1'/></sheets></workbook>");
                     using (var stream = zip.CreateEntry("xl/worksheets/sheet1.xml").Open())
                     using (var xml = XmlWriter.Create(stream))
                     {
                         xml.WriteStartElement("worksheet", sheet);
                         xml.WriteStartElement("sheetData", sheet);
-                        foreach (var row in new[] { HistoryHeaders }.Concat(rows))
+                        foreach (var row in new[] { headers }.Concat(rows))
                         {
                             xml.WriteStartElement("row", sheet);
                             foreach (string value in row)
