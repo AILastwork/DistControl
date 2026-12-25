@@ -1,7 +1,7 @@
-name: Export tested DistControl 0.9.7 components
+name: Export tested DistControl 0.9.8 components
 on:
   push:
-    branches: [ci/export-097]
+    branches: [ci/export-098]
 permissions:
   actions: read
   contents: write
@@ -14,11 +14,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51608272786" --jq '[.head_sha, .conclusion] | @tsv' \
-            | diff - <(printf '%s\t%s\n' bb6176ff4b4e164de3617d04144cddd855f47389 success)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51754260527" --jq '[.head_sha, .conclusion] | @tsv' \
+            | diff - <(printf '%s\t%s\n' b742a67585240a29f3db42743b8002af25b9ca15 success)
       - uses: actions/download-artifact@v4
         with:
-          run-id: 51608272786
+          run-id: 51754260527
           github-token: ${{ github.token }}
           name: DistControl-x64
           path: inputs
@@ -33,10 +33,10 @@ jobs:
             build/central/DistControl.Updater.exe
             build/central/DistControl.CentralAdmin.exe
             build/central/DistControl.Server.exe
-            dist/DistControl-AdminConsole-0.9.7.zip
+            dist/DistControl-AdminConsole-0.9.8.zip
             dist/DistControl-Server.zip
             dist/DistControl-Server-Setup.exe
-            dist/DistControl-Update-0.9.7.0.zip
+            dist/DistControl-Update-0.9.8.0.zip
             dist/SHA256SUMS.txt
           )
           (
@@ -45,7 +45,7 @@ jobs:
           )
           (
             cd inputs
-            zip -q ../output/DistControl-x64.zip "${files[@]}"
+            zip -q -MM ../output/DistControl-x64.zip "${files[@]}"
           )
           (
             cd output
@@ -56,5 +56,5 @@ jobs:
           git config user.name github-actions
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           tree=$(git write-tree)
-          rev=$(git commit-tree "$tree:output" -m 'DistControl 0.9.7 Windows x64 from run 51608272786')
-          git push origin "$rev:refs/heads/build/0.9.7"
+          rev=$(git commit-tree "$tree:output" -m 'DistControl 0.9.8 Windows x64 from run 51754260527')
+          git push origin "$rev:refs/heads/build/0.9.8"
