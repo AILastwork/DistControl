@@ -324,7 +324,8 @@ namespace DistControl.CentralAdmin
         private bool applyingGridLayout;
         private bool refreshingUpdateClients;
         private bool refreshingEnrollments;
-        private ClientSummary editorTarget;
+        private readonly Dictionary<string, Process> policyEditors =
+            new Dictionary<string, Process>(StringComparer.OrdinalIgnoreCase);
         private bool policyTransferInProgress;
         private CentralApi api;
         private List<ClientSummary> clients = new List<ClientSummary>();
@@ -1336,40 +1337,64 @@ namespace DistControl.CentralAdmin
         {
             ClientSummary client = SelectedClient();
             if (client == null) return;
-            if (editorTarget != null)
+            SetOperationResult("Проверяем профиль Windows на " + client.MachineName + "…");
+            var source = api;
+            try
             {
-                SetOperationResult("Уже открыт или запускается редактор для " + editorTarget.MachineName +
-                    " · " + editorTarget.UserName + ". Закройте его перед открытием другого профиля.");
+                string sid = await Task.Run(() => ProfilePicker.ResolveEditorSid(client.ProfileSid, client.UserName, ResolveAccountSid));
+                if (IsDisposed || source != api) return;
+                await OpenProfileAccessAsync(client.MachineName, sid, client);
+            }
+            catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
+        }
+
+        private async Task OpenLivePolicyAsync(string computer, string sid)
+        {
+            string key = computer + "/" + sid;
+            Process existing;
+            if (policyEditors.TryGetValue(key, out existing) && !existing.HasExited)
+            {
+                IntPtr window = ProfilePicker.EditorWindow(existing);
+                if (window != IntPtr.Zero) ProfilePicker.ActivateEditor(window);
+                SetOperationResult(window == IntPtr.Zero
+                    ? "Windows ещё открывает профиль на " + computer + "…"
+                    : "Редактор профиля на " + computer + " уже открыт.");
                 return;
             }
 
             var source = api;
-            editorTarget = client;
-            SetOperationResult("Проверяем профиль Windows на " + client.MachineName + "…");
-            try
+            using (Process process = ProfilePicker.StartEditor(computer, sid, false))
             {
-                string sid = await Task.Run(() => ProfilePicker.ResolveEditorSid(client.ProfileSid, client.UserName,
-                    account => (System.Security.Principal.SecurityIdentifier)new System.Security.Principal.NTAccount(account)
-                        .Translate(typeof(System.Security.Principal.SecurityIdentifier))));
-                if (IsDisposed || source != api) return;
-                using (Process process = ProfilePicker.StartEditor(client.MachineName, sid, false))
+                policyEditors[key] = process;
+                try
                 {
-                    SetOperationResult("Редактор запущен для " + client.MachineName + " · " + client.UserName + "…");
-                    await Task.Run(delegate { process.WaitForExit(); });
+                    SetOperationResult("Windows открывает allow.json на " + computer + "…");
+                    var closed = Task.Run(delegate { process.WaitForExit(); });
+                    if (await Task.WhenAny(closed, Task.Delay(10000)) != closed && !IsDisposed && source == api)
+                    {
+                        SetOperationResult(ProfilePicker.EditorWindow(process) == IntPtr.Zero
+                            ? "Windows ещё не получила профиль с " + computer + ". Проверьте доступ к ПК."
+                            : "Редактор профиля на " + computer + " открыт.");
+                    }
+                    await closed;
                     if (IsDisposed || source != api) return;
                     if (process.ExitCode != 0)
                     {
-                        SetOperationResult("Редактор не открыл профиль " + client.MachineName +
+                        SetOperationResult("Не удалось открыть allow.json на " + computer +
                             ". Причина указана в окне DistControl Admin.", true);
                         return;
                     }
+                    if (source != null) await RefreshClientsAsync();
+                    if (!IsDisposed && source == api)
+                        SetOperationResult("Редактор профиля на " + computer + " закрыт.");
                 }
-                if (source != null) await RefreshClientsAsync();
-                if (!IsDisposed && source == api)
-                    SetOperationResult("Редактор профиля на " + client.MachineName + " закрыт.");
+                finally
+                {
+                    Process tracked;
+                    if (policyEditors.TryGetValue(key, out tracked) && ReferenceEquals(tracked, process))
+                        policyEditors.Remove(key);
+                }
             }
-            catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
-            finally { editorTarget = null; }
         }
 
         private async Task ForceDisconnectAsync()

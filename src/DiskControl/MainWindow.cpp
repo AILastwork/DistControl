@@ -2100,7 +2100,15 @@ bool MainWindow::setPolicyEditContext(std::wstring computerName, const std::wstr
     if (registryError != ERROR_SUCCESS) {
 #ifdef DISKCONTROL_ADMIN
         if (!local) {
-            const HRESULT wmiError = WindowsProfileLookup::readWmiProfilePath(trim(computerName), profileSid, registeredPath);
+            const std::wstring root = profilesRootForComputer(computerName);
+            std::wstring shareProfile;
+            DWORD shareError = WindowsProfileLookup::findOwnedProfileDirectory(root, profileSid, shareProfile);
+            if (shareError == ERROR_SUCCESS) {
+                shareError = WindowsProfileLookup::checkProfilePolicyPath(shareProfile);
+                if (shareError == ERROR_SUCCESS) registeredPath = L"C:\\Users\\" + profileFolderName(shareProfile);
+            }
+            const HRESULT wmiError = shareError == ERROR_SUCCESS ? S_OK :
+                WindowsProfileLookup::readWmiProfilePath(trim(computerName), profileSid, registeredPath);
             if (FAILED(wmiError)) {
                 std::wostringstream detail;
                 detail << L"Не удалось подтвердить путь к профилю Windows на " << computerName
@@ -2110,7 +2118,11 @@ bool MainWindow::setPolicyEditContext(std::wstring computerName, const std::wstr
                 else if (wmiError == E_ACCESSDENIED || wmiError == WBEM_E_ACCESS_DENIED) detail << L"отказано в доступе. ";
                 else if (wmiError == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE)) detail << L"узел недоступен по RPC. ";
                 detail << L"Код 0x" << std::hex << std::uppercase << static_cast<DWORD>(wmiError)
-                    << L"\n\nДля открытия профиля нужен доступ к удалённому реестру или WMI с правами администратора.";
+                    << L"\nC$: ";
+                if (shareError == ERROR_NOT_FOUND) detail << L"Не удалось подтвердить владельца папки профиля по SID.";
+                else if (shareError == ERROR_DUP_NAME) detail << L"Найдено несколько папок профиля с этим SID.";
+                else if (shareError == ERROR_INVALID_DATA) detail << L"Путь к allow.json содержит перенаправление.";
+                else detail << win32ErrorText(shareError);
                 errorText = detail.str();
                 return false;
             }
@@ -2149,6 +2161,27 @@ bool MainWindow::setPolicyEditContext(std::wstring computerName, const std::wstr
 
     PolicyManager verified(target.policyPath);
     PolicyManager::bindEditorProfile(verified.configPath(), target.sid, account);
+    if (kAdminBuild) {
+        const auto& profiles = verified.vpnProfiles();
+        for (const auto& rule : verified.rulesForUser(account)) {
+            DeviceViewModel row;
+            row.endpoint = rule.endpoint;
+            row.nickname = rule.nickname;
+            row.product = rule.product;
+            row.serverAddress = rule.hubIp;
+            row.serial = rule.serial;
+            row.allowed = true;
+            row.statusText = L"Из allow.json";
+            row.vpnProfileId = rule.vpnProfileId;
+            const auto vpn = std::find_if(profiles.begin(), profiles.end(), [&rule](const VpnProfile& profile) {
+                return lowerCopy(profile.id) == lowerCopy(rule.vpnProfileId);
+            });
+            if (vpn != profiles.end())
+                row.vpnProfileDisplay = vpn->mode == VpnProfileMode::Direct ? L"Без VPN" : vpn->name;
+            allDevices_.push_back(std::move(row));
+        }
+        adminPolicyPreview_ = true;
+    }
     profileUsers_.push_back(std::move(target));
     externalPolicyEdit_ = true;
     externalComputerName_ = std::move(computerName);
@@ -2198,7 +2231,10 @@ bool MainWindow::create(HINSTANCE instance, int showCommand) {
         return false;
     }
 
-    hwnd_ = CreateWindowExW(0, className, kWindowTitle, WS_OVERLAPPEDWINDOW,
+    const std::wstring title = externalPolicyEdit_
+        ? std::wstring(kWindowTitle) + L" · " + externalComputerName_ + L" · " + externalUserName_
+        : kWindowTitle;
+    hwnd_ = CreateWindowExW(0, className, title.c_str(), WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT, 1120, 520, nullptr, nullptr, instance_, this);
 
     if (!hwnd_) {
@@ -2866,6 +2902,7 @@ void MainWindow::createControls() {
     }
 
     createFonts();
+    if (adminPolicyPreview_) applyDeviceFilter(false);
     updateActionButton();
     updateHeaderText();
     layoutControls();
@@ -3923,7 +3960,10 @@ void MainWindow::finishRefresh() {
 
     if (!loadedError.empty()) {
         ++consecutiveRefreshFailures_;
-        if (!allDevices_.empty()) {
+        if (adminPolicyPreview_) {
+            loadedError += L" Показаны прямые назначения из allow.json. Изменение доступов станет доступно после загрузки каталога.";
+        }
+        else if (!allDevices_.empty()) {
             loadedError += L" Предыдущий список оставлен на экране.";
         }
         updateStatus(loadedError.c_str());
@@ -3938,6 +3978,7 @@ void MainWindow::finishRefresh() {
 
     consecutiveRefreshFailures_ = 0;
     allDevices_ = std::move(loadedDevices);
+    adminPolicyPreview_ = false;
     if (kAdminBuild) {
         captureAdminAccessState(loadedPolicyUser, loadedPolicyRevision);
     }
@@ -4142,8 +4183,10 @@ void MainWindow::populateAdminListViews() {
     populateGroupedDeviceList(listView_, allowedDevices_);
     populateGroupedDeviceList(availableListView_, availableDevices_);
 
-    const std::wstring leftTitle = L"Разрешено пользователю: " + std::to_wstring(allowedDevices_.size());
-    const std::wstring rightTitle = L"Можно добавить: " + std::to_wstring(availableDevices_.size());
+    const std::wstring leftTitle = (adminPolicyPreview_ ? L"Прямые назначения: " : L"Разрешено пользователю: ") +
+        std::to_wstring(allowedDevices_.size());
+    const std::wstring rightTitle = adminPolicyPreview_ ? L"Ожидаем каталог токенов" :
+        L"Можно добавить: " + std::to_wstring(availableDevices_.size());
     SetWindowTextW(allowedTitleLabel_, leftTitle.c_str());
     SetWindowTextW(availableTitleLabel_, rightTitle.c_str());
     updateAdminMoveButtons(IsWindowEnabled(refreshButton_) != FALSE);
@@ -4375,6 +4418,9 @@ void MainWindow::updateHeaderText() {
             if (!userName.empty()) text += L"  |  " + service_.currentPolicyPath();
             if (adminAccessDirty_) {
                 text += L" | НЕ СОХРАНЕНО";
+            }
+            else if (adminPolicyPreview_) {
+                text += L" | allow.json · просмотр";
             }
             else if (!adminAccessLoaded_) {
                 text += L" | данные доступа не загружены";

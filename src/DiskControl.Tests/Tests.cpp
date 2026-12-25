@@ -51,6 +51,42 @@ void testWmiProfileLookup() {
     require(result == WBEM_E_NOT_FOUND && path.empty(), "An absent SID must never resolve to another Windows profile.");
 }
 
+void testShareProfileLookup() {
+    const std::wstring sid = PolicyManager::currentUserSid();
+    PSID owner = nullptr;
+    require(ConvertStringSidToSidW(sid.c_str(), &owner), "Resolve test account SID.");
+    const std::unique_ptr<void, decltype(&LocalFree)> ownerMemory(owner, LocalFree);
+    GUID id{};
+    require(SUCCEEDED(CoCreateGuid(&id)), "Allocate profile test folder name.");
+    wchar_t name[40]{};
+    StringFromGUID2(id, name, static_cast<int>(std::size(name)));
+    struct Fixture {
+        std::filesystem::path root;
+        ~Fixture() { std::error_code error; std::filesystem::remove_all(root, error); }
+    } fixture{ std::filesystem::temp_directory_path() / (std::wstring(L"DistControl-share-profiles-") + name) };
+    const auto create = [&](const wchar_t* folder) {
+        const auto profile = fixture.root / folder;
+        std::filesystem::create_directories(profile);
+        const auto hive = profile / L"NTUSER.DAT";
+        std::ofstream(hive).put('x');
+        for (auto path : { profile.wstring(), hive.wstring() })
+            require(SetNamedSecurityInfoW(path.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+                owner, nullptr, nullptr, nullptr) == ERROR_SUCCESS, "Set ownership of disposable profile fixture.");
+        return profile.wstring();
+    };
+    const auto expected = create(L"Renamed.Profile");
+    std::filesystem::create_directories(fixture.root / L"FolderWithoutProfileHive");
+    std::wstring actual;
+    require(WindowsProfileLookup::findOwnedProfileDirectory(fixture.root.wstring(), sid, actual) == ERROR_SUCCESS &&
+        actual == expected, "Find the profile by SID regardless of its directory name.");
+    require(WindowsProfileLookup::findOwnedProfileDirectory(fixture.root.wstring(),
+        L"S-1-5-21-1-2-3-4294967294", actual) == ERROR_NOT_FOUND && actual.empty(),
+        "Never return another user's folder for a missing SID.");
+    create(L"Second.Profile");
+    require(WindowsProfileLookup::findOwnedProfileDirectory(fixture.root.wstring(), sid, actual) == ERROR_DUP_NAME &&
+        actual.empty(), "Require an unambiguous profile when reading an administrative share.");
+}
+
 class StubbedNetworkOperationsGuard {
 public:
     StubbedNetworkOperationsGuard() {
@@ -3018,6 +3054,7 @@ int wmain(int argc, wchar_t** argv) {
         testParseList();
         testApplyDeviceInfo();
         testWmiProfileLookup();
+        testShareProfileLookup();
         testPolicyMatching();
         testSerialParsing();
         testIdentityPolicyStorage();

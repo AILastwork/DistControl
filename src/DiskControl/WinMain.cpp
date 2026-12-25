@@ -184,7 +184,7 @@ void showFatalError(const std::wstring& message, const std::wstring& logPath) {
     if (!logPath.empty()) {
         text += L"\n\nЛог: " + logPath;
     }
-    MessageBoxW(nullptr, text.c_str(), kAppTitle, MB_ICONERROR | MB_OK);
+    MessageBoxW(nullptr, text.c_str(), kAppTitle, MB_ICONERROR | MB_OK | MB_SETFOREGROUND);
 }
 
 #ifndef DISKCONTROL_ADMIN

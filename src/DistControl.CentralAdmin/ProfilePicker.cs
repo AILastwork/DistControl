@@ -5,6 +5,7 @@ using System.DirectoryServices.ActiveDirectory;
 using System.DirectoryServices.Protocols;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -13,6 +14,13 @@ namespace DistControl.CentralAdmin
 {
     internal static class ProfilePicker
     {
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindowAsync(IntPtr window, int command);
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr window);
+
         private sealed class Employee
         {
             internal string Name, Login, Sid;
@@ -126,6 +134,18 @@ namespace DistControl.CentralAdmin
             return process;
         }
 
+        internal static IntPtr EditorWindow(Process process)
+        {
+            process.Refresh();
+            return process.HasExited ? IntPtr.Zero : process.MainWindowHandle;
+        }
+
+        internal static void ActivateEditor(IntPtr window)
+        {
+            if (IsIconic(window)) ShowWindowAsync(window, 9); // SW_RESTORE
+            SetForegroundWindow(window);
+        }
+
         internal static string ResolveEditorSid(string registeredSid, string accountName, Func<string, SecurityIdentifier> resolveAccount)
         {
             SecurityIdentifier owner;
@@ -166,7 +186,7 @@ namespace DistControl.CentralAdmin
         }
 
         internal static void Show(IWin32Window parent, string initialQuery, string serverUrl,
-            Action<string, string> select = null, string preferredMachine = null)
+            Action<string, string> select = null, string preferredMachine = null, string actionText = null)
         {
             using (var dialog = new Form { Text = "Поиск пользователя в Active Directory", Width = 650, Height = 410,
                 StartPosition = parent == null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
@@ -177,7 +197,8 @@ namespace DistControl.CentralAdmin
                 var people = new ListBox { Left = 12, Top = 70, Width = 606, Height = 150 };
                 var info = new Label { Left = 12, Top = 221, Width = 606, Height = 58 };
                 var machine = new ComboBox { Left = 12, Top = 300, Width = 606, DropDownStyle = ComboBoxStyle.DropDown };
-                var open = new Button { Left = 397, Top = 334, Width = 121, Text = select == null ? "Открыть профиль" : "Выбрать", Enabled = false };
+                var open = new Button { Left = 385, Top = 334, Width = 133,
+                    Text = actionText ?? (select == null ? "Открыть профиль" : "Выбрать"), Enabled = false };
                 var close = new Button { Left = 524, Top = 334, Width = 94, Text = "Закрыть", DialogResult = DialogResult.Cancel };
                 List<ClientSummary> clients = new List<ClientSummary>();
                 string clientStatus = "";
@@ -252,7 +273,11 @@ namespace DistControl.CentralAdmin
                     try
                     {
                         if (select == null) OpenEditor(machine.Text.Trim(), employee.Sid, false);
-                        else select(machine.Text.Trim(), employee.Sid);
+                        else
+                        {
+                            EditorArguments(machine.Text.Trim(), employee.Sid, false); // Validate before closing the picker.
+                            select(machine.Text.Trim(), employee.Sid);
+                        }
                         dialog.Close();
                     }
                     catch (Exception error) { MessageBox.Show(dialog, error.GetBaseException().Message, "DistControl", MessageBoxButtons.OK, MessageBoxIcon.Error); }

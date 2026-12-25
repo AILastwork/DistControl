@@ -4,6 +4,7 @@
 #include <wbemidl.h>
 #include <oleauto.h>
 #include <sddl.h>
+#include <aclapi.h>
 
 #include <memory>
 #include <string>
@@ -18,6 +19,73 @@ inline bool isUserProfileSid(const std::wstring& sidText) {
         IsWellKnownSid(sid, WinLocalServiceSid) || IsWellKnownSid(sid, WinNetworkServiceSid);
     LocalFree(sid);
     return !system;
+}
+
+inline DWORD readProfileOwner(std::wstring path, PSID expected, bool& matches, bool& systemOwned) {
+    PSID owner = nullptr;
+    PSECURITY_DESCRIPTOR descriptor = nullptr;
+    const DWORD error = GetNamedSecurityInfoW(path.data(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION,
+        &owner, nullptr, nullptr, nullptr, &descriptor);
+    matches = owner && IsValidSid(owner) && EqualSid(owner, expected);
+    systemOwned = owner && IsValidSid(owner) &&
+        (IsWellKnownSid(owner, WinLocalSystemSid) || IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
+    LocalFree(descriptor);
+    return error;
+}
+
+inline DWORD findOwnedProfileDirectory(const std::wstring& profilesRoot, const std::wstring& sid, std::wstring& path) {
+    path.clear();
+    PSID expected = nullptr;
+    if (!isUserProfileSid(sid) || !ConvertStringSidToSidW(sid.c_str(), &expected)) return ERROR_INVALID_SID;
+    const std::unique_ptr<void, decltype(&LocalFree)> sidMemory(expected, LocalFree);
+
+    WIN32_FIND_DATAW item{};
+    const HANDLE search = FindFirstFileW((profilesRoot + L"\\*").c_str(), &item);
+    if (search == INVALID_HANDLE_VALUE) return GetLastError();
+    const std::unique_ptr<void, decltype(&FindClose)> entries(search, FindClose);
+    std::wstring match;
+    DWORD metadataError = ERROR_SUCCESS;
+    do {
+        const std::wstring name = item.cFileName;
+        if (!(item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            (item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || name == L"." || name == L"..") continue;
+        const std::wstring candidate = profilesRoot + L"\\" + name;
+        const std::wstring hive = candidate + L"\\NTUSER.DAT";
+        const DWORD hiveAttributes = GetFileAttributesW(hive.c_str());
+        if (hiveAttributes == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) metadataError = error;
+            continue;
+        }
+        if (hiveAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+
+        bool directoryMatches, directoryManaged, hiveMatches, hiveManaged;
+        const DWORD directoryError = readProfileOwner(candidate, expected, directoryMatches, directoryManaged);
+        const DWORD hiveError = readProfileOwner(hive, expected, hiveMatches, hiveManaged);
+        if (directoryError || hiveError) {
+            metadataError = directoryError ? directoryError : hiveError;
+            continue;
+        }
+        if ((!directoryMatches && !directoryManaged) || (!hiveMatches && !hiveManaged) ||
+            (!directoryMatches && !hiveMatches)) continue;
+        if (!match.empty()) return ERROR_DUP_NAME;
+        match = candidate;
+    } while (FindNextFileW(search, &item));
+    const DWORD enumerationError = GetLastError();
+    if (enumerationError != ERROR_NO_MORE_FILES) return enumerationError;
+    if (match.empty()) return metadataError ? metadataError : ERROR_NOT_FOUND;
+    path = std::move(match);
+    return ERROR_SUCCESS;
+}
+
+inline DWORD checkProfilePolicyPath(const std::wstring& profileDirectory) {
+    for (const auto suffix : { L"\\AppData", L"\\AppData\\Local", L"\\AppData\\Local\\DistControl",
+            L"\\AppData\\Local\\DistControl\\allow.json" }) {
+        const DWORD attributes = GetFileAttributesW((profileDirectory + suffix).c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError();
+        if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) return ERROR_INVALID_DATA;
+    }
+    return ERROR_SUCCESS;
 }
 
 template<class T>

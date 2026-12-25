@@ -292,6 +292,43 @@ internal static class ConsoleGrid
     [DllImport("user32.dll")]
     private static extern bool PostMessage(IntPtr handle, uint message, IntPtr wParam, IntPtr lParam);
 
+    private static Task<string> ServePolicyResponse(TcpListener listener, string body)
+    {
+        return Task.Run(delegate
+        {
+            using (var connection = listener.AcceptTcpClient())
+            using (var stream = connection.GetStream())
+            using (var reader = new StreamReader(stream, Encoding.ASCII))
+            {
+                stream.ReadTimeout = 5000;
+                string request = reader.ReadLine();
+                string header;
+                do { header = reader.ReadLine(); } while (!String.IsNullOrEmpty(header));
+                byte[] payload = Encoding.UTF8.GetBytes(body);
+                byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                    payload.Length + "\r\nConnection: close\r\n\r\n");
+                stream.Write(response, 0, response.Length);
+                stream.Write(payload, 0, payload.Length);
+                return request;
+            }
+        });
+    }
+
+    private static void TestDirectoryRegistrationSelection()
+    {
+        const string sid = "S-1-5-21-10-20-30-1002";
+        var legacy = new ClientSummary { MachineName = "PC1", UserName = @"LAB\alice" };
+        var another = new ClientSummary { MachineName = "PC1", UserName = @"OTHER\alice" };
+        var registered = new ClientSummary { MachineName = "PC1", UserName = legacy.UserName, ProfileSid = sid };
+        var match = Window.GetMethod("DirectoryRegistrations", BindingFlags.Static | BindingFlags.NonPublic);
+        var matches = (ClientSummary[])match.Invoke(null, new object[] { new[] { legacy, another }, "PC1.lab.test", sid, legacy.UserName });
+        if (matches.Single() != legacy)
+            throw new Exception("Directory selection must use only the confirmed account for an older agent.");
+        matches = (ClientSummary[])match.Invoke(null, new object[] { new[] { legacy, another, registered }, "PC1", sid, legacy.UserName });
+        if (matches.Single() != registered)
+            throw new Exception("The registered SID must take priority over an older account-only registration.");
+    }
+
     private static void ClickAndReadNotice(Form form, Button button, string title, string expected)
     {
         var label = (Label)Window.GetField("operationLabel", Instance).GetValue(form);
@@ -361,27 +398,48 @@ internal static class ConsoleGrid
                 string endpoint = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
                 apiField.FieldType.GetField("ServerUrl").SetValue(api, endpoint);
                 apiField.SetValue(form, api);
-                var received = Task.Run(delegate
-                {
-                    using (var connection = listener.AcceptTcpClient())
-                    using (var stream = connection.GetStream())
-                    using (var reader = new StreamReader(stream, Encoding.ASCII))
-                    {
-                        stream.ReadTimeout = 5000;
-                        string request = reader.ReadLine();
-                        string header;
-                        do { header = reader.ReadLine(); } while (!String.IsNullOrEmpty(header));
-                        byte[] response = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]");
-                        stream.Write(response, 0, response.Length);
-                        return request;
-                    }
-                });
+                var received = ServePolicyResponse(listener, "[]");
                 choose.Invoke(form, new object[] { "offline-profile" });
                 ClickAndReadNotice(form, history, "История доступов", "Сервер пока не получил резервную копию");
                 if (!received.Wait(3000) || received.Result != "GET /api/v1/admin/clients/offline-profile/policy-history HTTP/1.1")
                     throw new Exception("The history button must request server history for the selected offline profile.");
                 if (connect.Enabled)
                     throw new Exception("Reading profile history must not release an unrelated operation's controls.");
+
+                var payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new PolicyResponse
+                {
+                    ProfileSid = "S-1-5-21-10-20-30-1001",
+                    Revision = "test",
+                    PolicyJson = @"{""userAssignments"":[{""users"":[""LAB\\alice""],""allowedDevices"":[{""nickname"":""Token A""}]},
+                        {""users"":[""OTHER\\alice""],""allowedDevices"":[{""nickname"":""Token B""}]}]}"
+                });
+                received = ServePolicyResponse(listener, payload);
+                bool displayed = false;
+                bool ownsRows = false;
+                var elapsed = Stopwatch.StartNew();
+                using (var timer = new Timer { Interval = 30 })
+                {
+                    timer.Tick += delegate
+                    {
+                        var preview = Application.OpenForms.Cast<Form>().FirstOrDefault(window =>
+                            window.Text.StartsWith("Доступы на сервере · PC2", StringComparison.Ordinal));
+                        if (preview == null) return;
+                        var rows = preview.Controls.OfType<DataGridView>().Single().Rows;
+                        ownsRows = rows.Count == 1 && Convert.ToString(rows[0].Cells[0].Value) == "Token A";
+                        displayed = true;
+                        preview.Close();
+                    };
+                    timer.Start();
+                    edit.PerformClick();
+                    while (!displayed && elapsed.Elapsed.TotalSeconds < 8)
+                    {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(15);
+                    }
+                }
+                if (!displayed || !ownsRows || !received.Wait(3000) ||
+                    received.Result != "GET /api/v1/admin/clients/offline-profile/policy HTTP/1.1")
+                    throw new Exception("An offline profile must display only its own direct assignments from the server.");
             }
             finally { listener.Stop(); }
         }
@@ -400,6 +458,7 @@ internal static class ConsoleGrid
             TestCheckedProfiles(settings);
             TestWorkspace(settings);
             TestLegacyProfileActions(settings);
+            TestDirectoryRegistrationSelection();
             TestVpnCredentialFrame();
             if (Environment.OSVersion.Platform == PlatformID.Win32NT) TestProfileActionClicks(settings);
             string book = Path.Combine(root, "history.xlsx");

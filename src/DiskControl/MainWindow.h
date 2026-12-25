@@ -223,6 +223,7 @@ private:
     bool populatingList_ = false;
     bool timeoutPromptActive_ = false;
     bool adminAccessLoaded_ = false;
+    bool adminPolicyPreview_ = false;
     bool adminAccessDirty_ = false;
     bool suppressAdminUserChange_ = false;
     bool externalPolicyEdit_ = false;

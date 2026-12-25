@@ -1,7 +1,11 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Drawing;
+using System.IO;
 using System.Linq;
+using System.Security.Principal;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace DistControl.CentralAdmin
@@ -18,6 +22,7 @@ namespace DistControl.CentralAdmin
         private readonly Button clientHistory = new ConsoleAppearance.PrimaryButton(true) { Text = "История доступов", AutoSize = true };
         private readonly Button clientDiagnostics = new Button { Text = "Диагностика связи", AutoSize = true };
         private readonly Button clientMore = new Button { Text = "Ещё ▾", AutoSize = true, AccessibleName = "Другие действия с профилем" };
+        private readonly HashSet<string> policyPreviews = new HashSet<string>(StringComparer.Ordinal);
         private bool bindingClientRows;
         private readonly ToolStripMenuItem technicalColumns = new ToolStripMenuItem("Технические столбцы") { CheckOnClick = true };
         private static readonly string[] ClientTechnicalColumns = { "SID", "Установка", "Агент", "USB_серверы",
@@ -36,10 +41,15 @@ namespace DistControl.CentralAdmin
             clientFilter.SelectedIndexChanged += delegate { BindClientsGrid(); };
             refresh.Click += async delegate { await RefreshClientsWithFeedbackAsync(); };
             clear.Click += delegate { clientSearch.Clear(); clientFilter.SelectedIndex = 0; clientSearch.Focus(); };
-            directory.Click += delegate
+            directory.Click += async delegate
             {
+                var source = api;
+                string computer = null, sid = null;
                 ProfilePicker.Show(this, clientSearch.Text.Trim(), api == null ? serverText.Text.Trim() : api.ServerUrl,
-                    SelectDirectoryProfile);
+                    (host, owner) => { computer = host; sid = owner; }, actionText: "Открыть доступы");
+                if (computer == null || IsDisposed || source != api) return;
+                try { await OpenDirectoryProfileAsync(computer, sid); }
+                catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
             };
             tools.Controls.AddRange(new Control[] { new Label { Text = "Поиск", AutoSize = true, Margin = new Padding(0, 7, 4, 0) },
                 clientSearch, directory, clientFilter, clear, refresh });
@@ -115,7 +125,9 @@ namespace DistControl.CentralAdmin
                 "   ·   " + policy;
             editClient.Enabled = client != null;
             clientHistory.Enabled = client != null;
-            clientContextHint.SetToolTip(editClient, "Открыть редактор выбранного профиля Windows");
+            clientContextHint.SetToolTip(editClient, client != null && !client.Online && api != null
+                ? "Посмотреть серверную политику или открыть allow.json на ПК вручную"
+                : "Открыть редактор выбранного профиля Windows");
             clientContextHint.SetToolTip(clientHistory, "Открыть серверные копии доступов выбранного профиля");
             clientDiagnostics.Enabled = client != null && connectButton.Enabled;
             clientMore.Enabled = client != null && api != null && connectButton.Enabled;
@@ -148,27 +160,147 @@ namespace DistControl.CentralAdmin
             return false;
         }
 
-        private void SelectDirectoryProfile(string computer, string sid)
+        private static SecurityIdentifier ResolveAccountSid(string account)
         {
-            string shortName = computer.Split('.')[0];
-            var matches = clients.Where(c => String.Equals(c.ProfileSid, sid, StringComparison.OrdinalIgnoreCase) &&
-                (String.Equals(c.MachineName, computer, StringComparison.OrdinalIgnoreCase) ||
-                 String.Equals(c.MachineName, shortName, StringComparison.OrdinalIgnoreCase))).ToArray();
+            return (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier));
+        }
+
+        private static ClientSummary[] DirectoryRegistrations(IEnumerable<ClientSummary> registrations, string computer,
+            string sid, string account)
+        {
+            var onComputer = registrations.Where(c => String.Equals(c.MachineName, computer, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (onComputer.Length == 0)
+            {
+                string shortName = computer.Split('.')[0];
+                onComputer = registrations.Where(c => String.Equals(c.MachineName, shortName, StringComparison.OrdinalIgnoreCase)).ToArray();
+            }
+            var exact = onComputer.Where(c => String.Equals(c.ProfileSid, sid, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (exact.Length > 0 || String.IsNullOrEmpty(account)) return exact;
+            return onComputer.Where(c => String.IsNullOrWhiteSpace(c.ProfileSid) &&
+                String.Equals(c.UserName, account, StringComparison.OrdinalIgnoreCase)).ToArray();
+        }
+
+        private async Task OpenDirectoryProfileAsync(string computer, string sid)
+        {
+            var source = api;
+            var matches = DirectoryRegistrations(clients, computer, sid, null);
             if (matches.Length == 0)
             {
-                ProfilePicker.OpenEditor(computer, sid, false);
+                string account = null;
+                try
+                {
+                    var owner = new SecurityIdentifier(sid);
+                    account = await Task.Run(() => owner.Translate(typeof(NTAccount)).Value);
+                }
+                catch (IdentityNotMappedException) { } // The SID still identifies the live profile.
+                if (IsDisposed || api != source) return;
+                matches = DirectoryRegistrations(clients, computer, sid, account);
+            }
+
+            ClientSummary client = matches.Length == 1 ? matches[0] : null;
+            if (client != null)
+            {
+                clientFilter.SelectedIndex = 0;
+                clientSearch.Clear();
+                SelectClientRow(client.Id);
+            }
+            await OpenProfileAccessAsync(computer, sid, client);
+        }
+
+        private async Task OpenProfileAccessAsync(string computer, string sid, ClientSummary client)
+        {
+            var source = api;
+            if (client == null || client.Online || source == null)
+            {
+                await OpenLivePolicyAsync(computer, sid);
                 return;
             }
-            clientFilter.SelectedIndex = 0;
-            clientSearch.Text = matches[0].MachineName + " " + sid;
-            ShowSection(Section.Computers);
-            if (matches.Length == 1) SelectClientRow(matches[0].Id);
-            else
+            if (!policyPreviews.Add(client.Id)) return;
+            bool openLive;
+            try
             {
-                SelectClientRow(null);
-                SetOperationResult("Для этого ПК и SID найдено несколько регистраций. Выберите нужную строку.");
+                SetOperationResult("Проверяем серверную политику для " + computer + "…");
+                List<TokenAssignment> rows = null;
+                string detail;
+                try
+                {
+                    string route = "/api/v1/admin/clients/" + Uri.EscapeDataString(client.Id) + "/policy";
+                    var policy = await Task.Run(() => source.Json<PolicyResponse>("GET", route, null));
+                    rows = DirectServerAssignments(policy, client, sid);
+                    detail = "Агент не на связи. Прямых назначений на сервере: " + rows.Count + ".\r\n" +
+                        "Групповые правила и фактическое состояние доступов проверяются на ПК.";
+                }
+                catch (Exception error) { detail = "Серверную политику открыть не удалось. " + HumanError(error); }
+                if (IsDisposed || source != api) return;
+                SetOperationResult(detail.Replace("\r\n", " "), rows == null);
+                openLive = ShowServerPolicy(computer, client.UserName, detail, rows);
             }
-            UpdateClientCard();
+            finally { policyPreviews.Remove(client.Id); }
+            if (openLive && !IsDisposed && source == api) await OpenLivePolicyAsync(computer, sid);
+        }
+
+        private bool ShowServerPolicy(string computer, string user, string detail, List<TokenAssignment> rows)
+        {
+            using (var dialog = new Form { Text = "Доступы на сервере · " + computer + " · " + user,
+                Width = 810, Height = 440, MinimumSize = new Size(660, 320), StartPosition = FormStartPosition.CenterParent })
+            {
+                var explanation = new Label { Text = detail, Dock = DockStyle.Top, Height = 56,
+                    Padding = new Padding(8) };
+                var grid = NewGrid();
+                foreach (string column in new[] { "Токен", "Адрес", "Модель", "Серийный номер", "VPN" })
+                    grid.Columns.Add(column, column);
+                grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+                if (rows != null)
+                    foreach (var row in rows) grid.Rows.Add(row.Nickname, row.Endpoint, row.Model, row.Serial, row.Vpn);
+                var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true,
+                    FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(5) };
+                var close = new Button { Text = "Закрыть", AutoSize = true, DialogResult = DialogResult.Cancel };
+                buttons.Controls.Add(close);
+                buttons.Controls.Add(new Button { Text = "Открыть allow.json на ПК…", AutoSize = true, DialogResult = DialogResult.OK });
+                dialog.Controls.Add(grid);
+                dialog.Controls.Add(buttons);
+                dialog.Controls.Add(explanation);
+                dialog.CancelButton = close;
+                ConsoleAppearance.Apply(dialog);
+                return dialog.ShowDialog(this) == DialogResult.OK;
+            }
+        }
+
+        private static List<TokenAssignment> DirectServerAssignments(PolicyResponse policy, ClientSummary client, string sid)
+        {
+            if (policy == null || String.IsNullOrWhiteSpace(policy.PolicyJson) || String.IsNullOrWhiteSpace(policy.Revision))
+                throw new InvalidDataException("Сервер ещё не получил политику этого профиля.");
+            if (!String.Equals(policy.ProfileSid ?? "", client.ProfileSid ?? "", StringComparison.OrdinalIgnoreCase) ||
+                (!String.IsNullOrEmpty(client.ProfileSid) && !String.Equals(client.ProfileSid, sid, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("SID серверной политики не совпадает с выбранным профилем.");
+
+            var serializer = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = Int32.MaxValue };
+            var root = serializer.Deserialize<Dictionary<string, object>>(policy.PolicyJson);
+            object value;
+            if (root == null || !root.TryGetValue("userAssignments", out value) || !(value is IList))
+                throw new InvalidDataException("Серверная политика не содержит массива назначений.");
+            var result = new List<TokenAssignment>();
+            foreach (var assignment in ((IList)value).OfType<Dictionary<string, object>>())
+            {
+                object users, devices;
+                if (!assignment.TryGetValue("users", out users) || !(users is IList) ||
+                    !((IList)users).OfType<string>().Any(user =>
+                        String.Equals(user, sid, StringComparison.OrdinalIgnoreCase) ||
+                        (!String.IsNullOrEmpty(client.UserName) && client.UserName.Contains("\\") &&
+                         String.Equals(user, client.UserName, StringComparison.OrdinalIgnoreCase)))) continue;
+                if (!assignment.TryGetValue("allowedDevices", out devices) || !(devices is IList)) continue;
+                foreach (var rule in ((IList)devices).OfType<Dictionary<string, object>>())
+                {
+                    Func<string, string> text = field =>
+                    {
+                        object item;
+                        return rule.TryGetValue(field, out item) ? item as string ?? "" : "";
+                    };
+                    result.Add(new TokenAssignment { Nickname = text("nickname"), Endpoint = text("endpoint"),
+                        Model = text("product"), Serial = text("serial"), Vpn = text("vpnProfile") });
+                }
+            }
+            return result;
         }
     }
 }
