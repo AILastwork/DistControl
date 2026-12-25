@@ -49,6 +49,7 @@ namespace DistControl.CentralAdmin
                     var rows = await Task.Run(() => ReadHistory(source, profiles));
                     if (source != api || IsDisposed) return;
                     historyRows = rows;
+                    loadedSessionHistory = true;
                     historySearch.Text = item.Endpoint;
                     FilterHistory();
                     historySource.SelectedIndex = 0;
