@@ -91,17 +91,31 @@ namespace DistControl.CentralAdmin
                         throw new InvalidDataException("Для удалённого агента укажите UNC-путь к файлу адресов.");
 
                     controls(false);
-                    status.Text = "Подключаемся к компьютеру через WinRM с Kerberos…";
-                    status.Text = await Task.Run(() =>
+                    status.Text = "Проверяем связь с " + host + "…";
+                    string agentStatus = apply ? "" : await ReadAgentConnectionAsync(endpoint, host, owner);
+                    if (IsDisposed) return;
+                    status.Text = agentStatus + "Проверяем WinRM с Kerberos…";
+                    string remoteStatus;
+                    try
                     {
-                        if (addressFile.Length != 0)
+                        remoteStatus = await Task.Run(() =>
                         {
-                            string text = ServerAddresses.Read(addressFile);
-                            if (text == null || !ServerAddresses.Parse(text, message => { }).Contains(endpoint, StringComparer.OrdinalIgnoreCase))
-                                throw new InvalidDataException("Адрес сервера отсутствует в выбранном общем файле.");
-                        }
-                        return RunRemoteClient(host, owner, endpoint, package, addressFile, apply);
-                    });
+                            if (addressFile.Length != 0)
+                            {
+                                string text = ServerAddresses.Read(addressFile);
+                                if (text == null || !ServerAddresses.Parse(text, message => { }).Contains(endpoint, StringComparer.OrdinalIgnoreCase))
+                                    throw new InvalidDataException("Адрес сервера отсутствует в выбранном общем файле.");
+                            }
+                            return RunRemoteClient(host, owner, endpoint, package, addressFile, apply);
+                        });
+                    }
+                    catch (Exception error)
+                    {
+                        if (!IsDisposed) status.Text = agentStatus + error.GetBaseException().Message;
+                        return;
+                    }
+                    if (IsDisposed) return;
+                    status.Text = agentStatus + remoteStatus;
                     if (apply && api != null && String.Equals(api.ServerUrl.TrimEnd('/'), endpoint, StringComparison.OrdinalIgnoreCase))
                     {
                         await RefreshClientsAsync();
@@ -116,8 +130,8 @@ namespace DistControl.CentralAdmin
 
                     }
                 }
-                catch (Exception error) { status.Text = error.GetBaseException().Message; }
-                finally { controls(true); }
+                catch (Exception error) { if (!IsDisposed) status.Text = error.GetBaseException().Message; }
+                finally { if (!IsDisposed) controls(true); }
             };
             check.Click += async delegate { await run(false); };
             repair.Click += async delegate { await run(true); };
@@ -127,7 +141,7 @@ namespace DistControl.CentralAdmin
                 ServerLabel("SID профиля Windows", 151), sid, search,
                 ServerLabel("MSI для установки", 187), pkg, browse,
                 changeSource, check, repair, new Label { Left = 16, Top = 278, Width = 765, Height = 34,
-                    Text = "Требуются доступный WinRM, права администратора на ПК и существующий профиль сотрудника." }, status
+                    Text = "Для проверки Windows и установки нужны WinRM, права администратора на ПК и профиль сотрудника." }, status
             });
             page.Size = new System.Drawing.Size(795, 475);
             foreach (Control field in new Control[] { url, computer, sid, pkg, status })
@@ -135,6 +149,25 @@ namespace DistControl.CentralAdmin
             foreach (Control button in new Control[] { connect, search, browse })
                 button.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             return page;
+        }
+
+        private async Task<string> ReadAgentConnectionAsync(string endpoint, string host, string sid)
+        {
+            var source = api;
+            if (source == null || !String.Equals(source.ServerUrl.TrimEnd('/'), endpoint, StringComparison.OrdinalIgnoreCase))
+                return "Агент: подключите консоль к указанному серверу, чтобы проверить регистрацию.\r\n\r\n";
+            try
+            {
+                var registered = await Task.Run(() => source.Json<System.Collections.Generic.List<ClientSummary>>(
+                    "GET", "/api/v1/admin/clients", null));
+                var matches = DirectoryRegistrations(registered ?? new System.Collections.Generic.List<ClientSummary>(), host, sid, null);
+                if (matches.Length == 0) return "Агент: на сервере нет регистрации с этим ПК и SID.\r\n\r\n";
+                if (matches.Length > 1) return "Агент: на сервере несколько регистраций с этим ПК и SID.\r\n\r\n";
+                var client = matches[0];
+                return (client.Online ? "Агент: на связи с сервером." : "Агент: сервер пока не подтверждает связь.") +
+                    " Последняя связь: " + LocalTime(client.LastSeenUtc) + ".\r\n\r\n";
+            }
+            catch (Exception error) { return "Агент: не удалось проверить регистрацию. " + HumanError(error) + "\r\n\r\n"; }
         }
 
         private static Label ServerLabel(string text, int top)

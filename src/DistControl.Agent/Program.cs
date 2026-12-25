@@ -16,8 +16,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("DistControl Central Agent")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.9.7.0")]
-[assembly: AssemblyFileVersion("0.9.7.0")]
+[assembly: AssemblyVersion("0.9.8.0")]
+[assembly: AssemblyFileVersion("0.9.8.0")]
 
 namespace DistControl.Agent
 {
@@ -259,6 +259,21 @@ namespace DistControl.Agent
             {
                 if (!EnsureEnrolled()) return;
                 SendHeartbeat();
+                string timerError = "";
+                Exception logError = null;
+                try { timerError = UploadTimerEvents(); }
+                catch (Exception error)
+                {
+                    if (IsUnauthorized(error)) throw;
+                    timerError = "Не удалось отправить события таймера: " + HumanError(error);
+                    Log(timerError);
+                }
+                try { UploadLogs(); }
+                catch (Exception error)
+                {
+                    if (IsUnauthorized(error)) throw;
+                    logError = error;
+                }
                 ProcessPendingCommand();
                 Exception policyError = null;
                 try { SynchronizePolicy(); }
@@ -269,11 +284,10 @@ namespace DistControl.Agent
                     policyError = error;
                 }
                 SynchronizeHubs();
-                UploadLogs();
-                UploadTimerEvents();
                 CheckUpdate();
                 if (policyError != null) throw policyError;
-                lastError = "";
+                if (logError != null) throw logError;
+                lastError = timerError;
             }
             catch (Exception error)
             {
@@ -767,12 +781,13 @@ namespace DistControl.Agent
             Log("Отклонено событие таймера (" + status + "). Сохранено в " + file);
         }
 
-        private void UploadTimerEvents()
+        private string UploadTimerEvents()
         {
-            if (String.IsNullOrWhiteSpace(config.ProfileSid) || String.IsNullOrWhiteSpace(config.NetworkStatePath)) return;
+            if (String.IsNullOrWhiteSpace(config.ProfileSid) || String.IsNullOrWhiteSpace(config.NetworkStatePath)) return "";
             string directory = Path.GetDirectoryName(config.NetworkStatePath);
-            if (!Directory.Exists(directory)) return;
+            if (!Directory.Exists(directory)) return "";
             int remaining = 32;
+            string failure = "";
             foreach (string path in Directory.GetFiles(directory, "usage-sync-*.json").OrderBy(x => x, StringComparer.Ordinal))
             {
                 string ackPath = Path.Combine(Path.GetDirectoryName(configPath), Path.GetFileName(path) + ".ack");
@@ -790,7 +805,7 @@ namespace DistControl.Agent
                     int acknowledged = ack.Length == 0 ? -1 : events.FindIndex(e => QueueKey(e) == ack);
                     foreach (var item in events.Skip(acknowledged + 1))
                     {
-                        if (remaining-- <= 0) return;
+                        if (remaining-- <= 0) return failure;
                         string key = QueueKey(item);
                         var entry = item as Dictionary<string,object>;
                         if (entry == null || key.StartsWith("invalid-", StringComparison.Ordinal))
@@ -819,9 +834,11 @@ namespace DistControl.Agent
                 catch (Exception error)
                 {
                     if (IsUnauthorized(error)) throw;
-                    Log("Отправка событий таймера отложена: " + HumanError(error));
+                    failure = "Отправка событий таймера отложена: " + HumanError(error);
+                    Log(failure);
                 }
             }
+            return failure;
         }
 
         private void UploadLogs()

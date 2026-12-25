@@ -18,8 +18,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("DistControl Central Admin")]
 [assembly: AssemblyProduct("DistControl")]
-[assembly: AssemblyVersion("0.9.7.0")]
-[assembly: AssemblyFileVersion("0.9.7.0")]
+[assembly: AssemblyVersion("0.9.8.0")]
+[assembly: AssemblyFileVersion("0.9.8.0")]
 
 namespace DistControl.CentralAdmin
 {
@@ -300,6 +300,8 @@ namespace DistControl.CentralAdmin
         private readonly TabPage sessionsPage = new TabPage("Активные токены");
         private readonly DataGridView sessionsGrid = NewGrid();
         private readonly Label sessionStatus = new Label { Dock = DockStyle.Top, Height = 26, Text = "Подключитесь к серверу" };
+        private readonly ToolStripButton extendSession = new ToolStripButton("Продлить на…") { Enabled = false };
+        private readonly ToolStripButton setSessionTime = new ToolStripButton("Задать остаток…") { Enabled = false };
         private readonly Timer countdown = new Timer { Interval = 1000 };
         private readonly Stopwatch snapshotAge = new Stopwatch();
         private readonly Stopwatch sessionPoll = new Stopwatch();
@@ -454,8 +456,10 @@ namespace DistControl.CentralAdmin
             var actions = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden };
             var scope = actions.Items.Add("Профили ПК…");
             scope.Click += delegate { ChooseJournalProfiles(); };
-            actions.Items.Add("Продлить на…", null, async delegate { await ChangePeriodAsync(true); });
-            actions.Items.Add("Задать остаток…", null, async delegate { await ChangePeriodAsync(false); });
+            extendSession.Click += async delegate { await ChangePeriodAsync(true); };
+            setSessionTime.Click += async delegate { await ChangePeriodAsync(false); };
+            actions.Items.AddRange(new ToolStripItem[] { extendSession, setSessionTime });
+            sessionsGrid.CurrentCellChanged += delegate { UpdateSessionActions(); };
             sessionsPage.Controls.Add(actions);
         }
 
@@ -837,6 +841,15 @@ namespace DistControl.CentralAdmin
             }
         }
 
+        private void UpdateSessionActions()
+        {
+            var row = sessionsGrid.CurrentRow;
+            var session = row == null ? null : row.Tag as SessionSnapshot;
+            extendSession.Enabled = setSessionTime.Enabled = api != null && session != null && row.Visible &&
+                session.Status == "active" && session.IntervalSequence > 0 &&
+                session.TimerRemainingSeconds > snapshotAge.Elapsed.TotalSeconds;
+        }
+
         private void RenderCountdown()
         {
             int elapsed = (int)snapshotAge.Elapsed.TotalSeconds;
@@ -849,6 +862,7 @@ namespace DistControl.CentralAdmin
                     session.Status == "offline" ? "Нет связи" : !seconds.HasValue ? "Нет данных" :
                     seconds <= 0 ? "Срок истёк, ждём STOP" : TimeSpan.FromSeconds(seconds.Value).ToString(@"hh\:mm\:ss");
             }
+            UpdateSessionActions();
         }
 
         private async Task RefreshSessionsAsync()
@@ -879,7 +893,7 @@ namespace DistControl.CentralAdmin
                 ApplySessionScope();
                 snapshotAge.Restart();
                 RenderCountdown();
-                sessionStatus.Text = "Активны: " + sessions.Count(s => s.Status == "active") + " · Требуют проверки: " + sessions.Count(s => s.Status != "active") + ". Обновлено " + DateTime.Now.ToString("T");
+                UpdateSessionReport();
             }
             catch (Exception error)
             {
@@ -919,6 +933,7 @@ namespace DistControl.CentralAdmin
                 assignments.Clear();
                 FilterAssignments();
                 historyRows.Clear();
+                loadedSessionHistory = false;
                 FilterHistory();
                 sessionsGrid.Rows.Clear();
                 sessionPoll.Reset();
@@ -926,6 +941,7 @@ namespace DistControl.CentralAdmin
                 BindClientsGrid();
                 BindUpdateClientsGrid();
                 if (activeSection == Section.Tokens && tokenTabs.SelectedTab == sessionsPage) await RefreshSessionsAsync();
+                await LoadMissingHistoryAsync();
                 if (activeSection == Section.Overview && overviewTabs.SelectedTab == overview) await LoadOverviewAsync();
                 await RefreshEnrollmentsAsync();
                 await LoadHubsAsync(false);
@@ -1736,24 +1752,25 @@ namespace DistControl.CentralAdmin
         {
             if (api == null) { SetOperationResult("Сначала подключитесь к серверу."); return; }
             if (historyLoading) return;
-            if (selectedComputer)
-            {
-                var profile = SelectedClient();
-                if (profile == null) return;
-                historySearch.Clear();
-                historyFrom.Checked = historyTo.Checked = false;
-                SetJournalProfiles(new[] { profile.Id });
-                historySource.SelectedIndex = 1;
-                ShowTokenView(historyPage);
-            }
+            var profile = selectedComputer ? SelectedClient() : null;
+            if (selectedComputer && profile == null) return;
             var source = api;
             var scope = journalProfiles;
-            var targets = clients.Where(c => InJournalScope(c.Id)).ToArray();
-            if (targets.Length == 0) { SetOperationResult("Нет доступных профилей для загрузки журнала."); return; }
             historyLoading = true;
-            historyResult.Text = "Загрузка журнала агента…";
             try
             {
+                if (profile != null)
+                {
+                    historySearch.Clear();
+                    historyFrom.Checked = historyTo.Checked = false;
+                    SetJournalProfiles(new[] { profile.Id });
+                    historySource.SelectedIndex = 1;
+                    ShowTokenView(historyPage);
+                }
+                scope = journalProfiles;
+                var targets = clients.Where(c => InJournalScope(c.Id)).ToArray();
+                if (targets.Length == 0) { SetOperationResult("Нет доступных профилей для загрузки журнала."); return; }
+                historyResult.Text = "Загрузка журнала агента…";
                 var sessions = await Task.Run(delegate
                 {
                     var built = new List<TokenSession>();
@@ -1768,13 +1785,22 @@ namespace DistControl.CentralAdmin
                     ResolveEmployeeNames(built);
                     return built.OrderByDescending(session => session.Disconnected ?? session.Connected).ToList();
                 });
-                if (IsDisposed || source != api || scope != journalProfiles) return;
+                if (IsDisposed || source != api) return;
                 logSessions = sessions;
                 loadedLogProfiles = new HashSet<string>(targets.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
                 FilterHistory();
             }
-            catch (Exception error) { ShowError(error); }
-            finally { historyLoading = false; if (!IsDisposed) UpdateHistoryReport(); }
+            catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
+            finally
+            {
+                historyLoading = false;
+                if (!IsDisposed)
+                {
+                    UpdateHistoryReport();
+                    if (!AgentJournalSelected || scope != journalProfiles || source != api)
+                        await LoadMissingHistoryAsync();
+                }
+            }
         }
 
         private static List<TokenSession> BuildTokenSessions(List<CentralLogRecord> records, string computer)

@@ -4,7 +4,7 @@ param(
     [switch]$SkipBuild,
     [switch]$BootstrapOnly,
     [switch]$Unified,
-    [string]$MsiVersion = "0.9.7",
+    [string]$MsiVersion = "0.9.8",
     [switch]$SkipSetupExe,
     [switch]$VersionedSetup,
     [string]$CertificateThumbprint,

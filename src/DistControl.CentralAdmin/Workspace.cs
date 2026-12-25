@@ -117,6 +117,7 @@ namespace DistControl.CentralAdmin
         {
             countdown.Enabled = activeSection == Section.Tokens && tokenTabs.SelectedTab == sessionsPage;
             if (countdown.Enabled) await RefreshSessionsAsync();
+            await LoadMissingHistoryAsync();
             if (activeSection == Section.Overview && overviewTabs.SelectedTab == overview) await LoadOverviewAsync();
         }
 

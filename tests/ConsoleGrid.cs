@@ -440,6 +440,27 @@ internal static class ConsoleGrid
                 if (!displayed || !ownsRows || !received.Wait(3000) ||
                     received.Result != "GET /api/v1/admin/clients/offline-profile/policy HTTP/1.1")
                     throw new Exception("An offline profile must display only its own direct assignments from the server.");
+
+                var journal = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new[] { new CentralLogRecord
+                {
+                    FileName = "audit-test.csv",
+                    Text = "2026-12-25 09:00:00,alice,PC2,USE,hub.1,Token A,model,OK,test"
+                }});
+                received = ServePolicyResponse(listener, journal);
+                var source = (ComboBox)Window.GetField("historySource", Instance).GetValue(form);
+                source.SelectedIndex = 1;
+                Window.GetMethod("SetJournalProfiles", Instance).Invoke(form, new object[] { new[] { "offline-profile" } });
+                Window.GetMethod("ShowTokenView", Instance).Invoke(form, new[] { Window.GetField("historyPage", Instance).GetValue(form) });
+                var journalGrid = (DataGridView)Window.GetField("logsGrid", Instance).GetValue(form);
+                elapsed.Restart();
+                while (journalGrid.Rows.Count == 0 && elapsed.Elapsed.TotalSeconds < 8)
+                {
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(15);
+                }
+                if (journalGrid.Rows.Count != 1 || !received.Wait(3000) ||
+                    received.Result != "GET /api/v1/admin/logs?clientId=offline-profile&limit=5000 HTTP/1.1")
+                    throw new Exception("Opening the agent journal should load records for the selected profile automatically.");
             }
             finally { listener.Stop(); }
         }

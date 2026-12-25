@@ -63,7 +63,12 @@ $inspect = {
 
 try {
     $options = New-PSSessionOption -OpenTimeout 12000 -OperationTimeout 30000
-    $session = New-PSSession -ComputerName $targetName -Authentication Kerberos -SessionOption $options
+    try {
+        $session = New-PSSession -ComputerName $targetName -Authentication Kerberos -SessionOption $options
+    }
+    catch {
+        throw ("WinRM/Kerberos $targetName. " + $_.Exception.Message)
+    }
     $result = Invoke-Command -Session $session -ScriptBlock $inspect -ArgumentList $profileSid,$serverUrl,$apply,$addressFile
     if ($result.Installed -or !$apply) {
         [Console]::WriteLine($result.Message)

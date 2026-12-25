@@ -426,6 +426,62 @@ internal static class ServerScenarios
         Console.WriteLine("SQLite timer policy, agent delivery, replay and deadline passed.");
     }
 
+    private static void AgentPublishesUsageBeforeCommands(string root)
+    {
+        Directory.CreateDirectory(root);
+        var state = Directory.CreateDirectory(Path.Combine(root, "state")).FullName;
+        var logs = Directory.CreateDirectory(Path.Combine(root, "logs")).FullName;
+        const string sid = "S-1-5-21-10-20-30-1001";
+        var start = Session(sid, Guid.NewGuid().ToString("D"), 1, "start", 0);
+        var serializer = new System.Web.Script.Serialization.JavaScriptSerializer();
+        File.WriteAllText(Path.Combine(state, "usage-sync-fixture.json"),
+            serializer.Serialize(new { serverEvents = new[] { start } }));
+        File.WriteAllText(Path.Combine(logs, "audit-test.csv"), "2026-12-25 09:00:00,alice,x,USE,hub.1,Token A,model,OK,test");
+        int port;
+        var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        socket.Stop();
+        string prefix = "http://127.0.0.1:" + port + "/";
+        using (var server = new HttpListener())
+        {
+            server.Prefixes.Add(prefix);
+            server.Start();
+            var routes = Task.Run(delegate
+            {
+                var requests = new System.Collections.Generic.List<string>();
+                while (requests.Count < 4)
+                {
+                    var context = server.GetContext();
+                    string path = context.Request.Url.AbsolutePath;
+                    requests.Add(path);
+                    using (var body = context.Request.InputStream) body.CopyTo(Stream.Null);
+                    var data = System.Text.Encoding.UTF8.GetBytes(path.EndsWith("/session-events") ? "{\"accepted\":true}" : "{}");
+                    bool failedCommand = path.EndsWith("/command");
+                    context.Response.StatusCode = failedCommand ? 503 : 200;
+                    context.Response.ContentLength64 = data.Length;
+                    using (var response = context.Response.OutputStream) response.Write(data, 0, data.Length);
+                    if (failedCommand) break;
+                }
+                return requests;
+            });
+            var type = typeof(DistControl.Agent.AgentConfig).Assembly.GetType("DistControl.Agent.AgentWorker", true);
+            var agent = Activator.CreateInstance(type, Path.Combine(root, "agent.json"));
+            const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            type.GetField("config", fields).SetValue(agent, new DistControl.Agent.AgentConfig {
+                ServerUrl = prefix, ClientId = "test", ProfileSid = sid, LogsDirectory = logs,
+                NetworkStatePath = Path.Combine(state, "network-state.json"), DkClientDirectory = root, InstallDirectory = root
+            });
+            type.GetField("token", fields).SetValue(agent, "test-token");
+            type.GetMethod("RunOnce").Invoke(agent, null);
+            Check(routes.Wait(5000) && routes.Result.SequenceEqual(new[] { "/api/v1/client/heartbeat",
+                "/api/v1/client/session-events", "/api/v1/client/logs", "/api/v1/client/command" }),
+                "A command API failure must not suppress usage events or the audit journal.");
+            Check(File.ReadAllText(Path.Combine(root, "usage-sync-fixture.json.ack")) == start.EventId,
+                "The timer event must still be acknowledged after a command failure.");
+        }
+    }
+
     private static void PolicyVersions(string root)
     {
         var store = new ServerStore(root);
@@ -510,6 +566,7 @@ internal static class ServerScenarios
             CheckEnrollmentIdentity(Path.Combine(root, "identity"));
             SessionJournal(Path.Combine(root, "sessions"));
             AgentTimerDelivery(Path.Combine(root, "timer-delivery"));
+            AgentPublishesUsageBeforeCommands(Path.Combine(root, "timer-publication-order"));
             var store = new ServerStore(root);
             var a = Register(store, "PC1", "alpha");
             var b = Register(store, "PC1", "beta", "S-1-5-21-10-20-30-1002");

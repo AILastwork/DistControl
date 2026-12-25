@@ -91,8 +91,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\installer\Build-MsiPac
 
 Результат появится в `dist`:
 
-- `DistControl-Client-0.9.7.msi`;
-- `DistControl-Client-0.9.7.msi.sha256`.
+- `DistControl-Client-0.9.8.msi`;
+- `DistControl-Client-0.9.8.msi.sha256`.
 
 Установленный WiX Toolset 3.14.1 используется, если доступен через `WIX`.
 В остальных случаях WiX загружается автоматически в `build\tools`.

@@ -30,6 +30,7 @@ namespace DistControl.CentralAdmin
         private List<TokenSession> logSessions = new List<TokenSession>();
         private HashSet<string> loadedLogProfiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool historyLoading;
+        private bool loadedSessionHistory;
         private bool AgentJournalSelected { get { return historySource.SelectedIndex == 1; } }
         private readonly DateTimePicker historyFrom = HistoryDate();
         private readonly DateTimePicker historyTo = HistoryDate();
@@ -57,13 +58,14 @@ namespace DistControl.CentralAdmin
             historySearch.TextChanged += delegate { FilterHistory(); };
             historyFrom.ValueChanged += delegate { FilterHistory(); };
             historyTo.ValueChanged += delegate { FilterHistory(); };
-            historySource.SelectedIndexChanged += delegate { FilterHistory(); };
-            reset.Click += delegate
+            historySource.SelectedIndexChanged += async delegate { FilterHistory(); await LoadMissingHistoryAsync(); };
+            reset.Click += async delegate
             {
                 historySearch.Clear();
                 historyFrom.Checked = historyTo.Checked = false;
                 SetJournalProfiles(new string[0]);
                 FilterHistory();
+                await LoadMissingHistoryAsync();
             };
             load.Click += async delegate
             {
@@ -102,6 +104,18 @@ namespace DistControl.CentralAdmin
             return historyPage;
         }
 
+        private async Task LoadMissingHistoryAsync()
+        {
+            if (api == null || historyLoading || activeSection != Section.Tokens || tokenTabs.SelectedTab != historyPage)
+                return;
+            if (AgentJournalSelected)
+            {
+                if (clients.Any(c => InJournalScope(c.Id) && !loadedLogProfiles.Contains(c.Id)))
+                    await RefreshLogsAsync();
+            }
+            else if (!loadedSessionHistory) await LoadHistoryAsync();
+        }
+
         private async Task LoadHistoryAsync()
         {
             CentralApi source = api;
@@ -115,10 +129,19 @@ namespace DistControl.CentralAdmin
                 var rows = await Task.Run(() => ReadHistory(source, profiles));
                 if (IsDisposed || source != api) return;
                 historyRows = rows;
+                loadedSessionHistory = true;
                 FilterHistory();
             }
-            catch (Exception error) { ShowError(error); }
-            finally { historyLoading = false; if (!IsDisposed) UpdateHistoryReport(); }
+            catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
+            finally
+            {
+                historyLoading = false;
+                if (!IsDisposed)
+                {
+                    UpdateHistoryReport();
+                    if (AgentJournalSelected || source != api) await LoadMissingHistoryAsync();
+                }
+            }
         }
 
         private bool MatchesUsageFilter(string clientId, DateTime? date, params string[] values)
@@ -169,12 +192,20 @@ namespace DistControl.CentralAdmin
 
         private void UpdateHistoryReport()
         {
+            if (historyLoading) return;
             int shown = AgentJournalSelected ? logsGrid.Rows.Count : historyGrid.Rows.Count;
-            int loaded = AgentJournalSelected ? logSessions.Count : historyRows.Count;
+            int loaded = AgentJournalSelected ? logSessions.Count(row => InJournalScope(row.ClientId)) :
+                historyRows.Count(row => InJournalScope(row.ClientId));
             historyResult.Text = "Показано " + shown + " из " + loaded + " загруженных записей   ·   " +
                 (journalProfiles.Count == 0 ? "Все профили" : "Профилей в фильтре " + journalProfiles.Count);
             if (AgentJournalSelected && clients.Any(c => InJournalScope(c.Id) && !loadedLogProfiles.Contains(c.Id)))
-                historyResult.Text += "   ·   Загрузите журнал для текущего фильтра.";
+                historyResult.Text += "   ·   Журнал для части профилей ещё не загружен.";
+            else if (!AgentJournalSelected && !loadedSessionHistory)
+                historyResult.Text += "   ·   Сеансы ещё не загружены.";
+            else if (loaded == 0)
+                historyResult.Text += "   ·   Сервер не вернул записей для выбранных профилей.";
+            else if (shown == 0)
+                historyResult.Text += "   ·   Проверьте даты и строку поиска.";
         }
 
         private static List<HistoryRow> ReadHistory(CentralApi source, Dictionary<string, ClientSummary> profiles)
