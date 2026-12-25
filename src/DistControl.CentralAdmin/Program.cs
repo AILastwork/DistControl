@@ -455,7 +455,7 @@ namespace DistControl.CentralAdmin
             sessionsPage.Controls.Add(sessionStatus);
             var actions = new ToolStrip { Dock = DockStyle.Top, GripStyle = ToolStripGripStyle.Hidden };
             var scope = actions.Items.Add("Профили ПК…");
-            scope.Click += delegate { ChooseJournalProfiles(); };
+            scope.Click += async delegate { await ChooseJournalProfilesAsync(); };
             extendSession.Click += async delegate { await ChangePeriodAsync(true); };
             setSessionTime.Click += async delegate { await ChangePeriodAsync(false); };
             actions.Items.AddRange(new ToolStripItem[] { extendSession, setSessionTime });
