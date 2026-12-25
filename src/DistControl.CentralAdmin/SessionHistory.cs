@@ -106,8 +106,11 @@ namespace DistControl.CentralAdmin
 
         private async Task LoadMissingHistoryAsync()
         {
-            if (api == null || historyLoading || activeSection != Section.Tokens || tokenTabs.SelectedTab != historyPage)
-                return;
+            if (api == null || activeSection != Section.Tokens || tokenTabs.SelectedTab != historyPage) return;
+            // A tab selection can fire while WinForms is still creating its controls.
+            await Task.Yield();
+            if (IsDisposed || Disposing || api == null || historyLoading ||
+                activeSection != Section.Tokens || tokenTabs.SelectedTab != historyPage) return;
             if (AgentJournalSelected)
             {
                 if (clients.Any(c => InJournalScope(c.Id) && !loadedLogProfiles.Contains(c.Id)))

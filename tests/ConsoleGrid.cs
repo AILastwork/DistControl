@@ -423,11 +423,11 @@ internal static class ConsoleGrid
                     {
                         var preview = Application.OpenForms.Cast<Form>().FirstOrDefault(window =>
                             window.Text.StartsWith("Доступы на сервере · PC2", StringComparison.Ordinal));
-                        if (preview == null) return;
+                        if (preview == null || !preview.IsHandleCreated || !preview.Visible || displayed) return;
                         var rows = preview.Controls.OfType<DataGridView>().Single().Rows;
                         ownsRows = rows.Count == 1 && Convert.ToString(rows[0].Cells[0].Value) == "Token A";
                         displayed = true;
-                        preview.Close();
+                        preview.BeginInvoke((Action)preview.Close);
                     };
                     timer.Start();
                     edit.PerformClick();
