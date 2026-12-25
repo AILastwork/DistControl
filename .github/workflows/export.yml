@@ -1,7 +1,7 @@
-name: Export tested DistControl components
+name: Export tested DistControl 0.9.7 components
 on:
   push:
-    branches: [ci/export-090b1]
+    branches: [ci/export-097]
 permissions:
   actions: read
   contents: write
@@ -10,26 +10,51 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify the tested source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/51608272786" --jq '[.head_sha, .conclusion] | @tsv' \
+            | diff - <(printf '%s\t%s\n' bb6176ff4b4e164de3617d04144cddd855f47389 success)
       - uses: actions/download-artifact@v4
         with:
-          run-id: 50292260529
+          run-id: 51608272786
           github-token: ${{ github.token }}
           name: DistControl-x64
           path: inputs
-      - uses: actions/download-artifact@v4
-        with:
-          run-id: 50292260529
-          github-token: ${{ github.token }}
-          name: Installer-components
-          path: stubs
-      - run: |
+      - name: Publish the checked ZIP on the download branch
+        run: |
+          set -euo pipefail
           mkdir output
-          cp inputs/build/x64/Release/DistControl{,.Admin}.exe inputs/build/central/DistControl.{Agent,Updater,CentralAdmin}.exe inputs/dist/DistControl-Server-Setup.exe inputs/dist/DistControl-AdminConsole-*.zip stubs/{DistControl-Setup.stub,Uninstall-DistControl}.exe output/
-          cd output
-          sha256sum * > SHA256SUMS.txt
-          git add .
+          files=(
+            build/x64/Release/DistControl.exe
+            build/x64/Release/DistControl.Admin.exe
+            build/central/DistControl.Agent.exe
+            build/central/DistControl.Updater.exe
+            build/central/DistControl.CentralAdmin.exe
+            build/central/DistControl.Server.exe
+            dist/DistControl-AdminConsole-0.9.7.zip
+            dist/DistControl-Server.zip
+            dist/DistControl-Server-Setup.exe
+            dist/DistControl-Update-0.9.7.0.zip
+            dist/SHA256SUMS.txt
+          )
+          (
+            cd inputs/dist
+            sha256sum -c SHA256SUMS.txt
+          )
+          (
+            cd inputs
+            zip -q ../output/DistControl-x64.zip "${files[@]}"
+          )
+          (
+            cd output
+            unzip -tq DistControl-x64.zip
+            sha256sum DistControl-x64.zip > SHA256SUMS.txt
+          )
+          git add output
           git config user.name github-actions
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           tree=$(git write-tree)
-          rev=$(git commit-tree "$tree:output" -m "DistControl 0.9.0 beta 1 components from run 50292260529")
-          git push origin "$rev:refs/heads/build/0.9.0-beta.1"
+          rev=$(git commit-tree "$tree:output" -m 'DistControl 0.9.7 Windows x64 from run 51608272786')
+          git push origin "$rev:refs/heads/build/0.9.7"
