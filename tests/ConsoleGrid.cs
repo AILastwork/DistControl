@@ -369,100 +369,108 @@ internal static class ConsoleGrid
     {
         using (var form = (Form)Activator.CreateInstance(Window))
         {
-            Window.GetField("settingsPath", Instance).SetValue(form, path);
-            var apiField = Window.GetField("api", Instance);
-            object api = Activator.CreateInstance(apiField.FieldType, true);
-            var clients = (List<ClientSummary>)Window.GetField("clients", Instance).GetValue(form);
-            var grid = (DataGridView)Window.GetField("clientsGrid", Instance).GetValue(form);
-            grid.BindingContext = new BindingContext();
-            clients.Add(new ClientSummary { Id = "old-profile", MachineName = "PC1", UserName = "legacy" });
-            clients.Add(new ClientSummary { Id = "offline-profile", MachineName = "PC2", UserName = @"LAB\alice",
-                ProfileSid = "S-1-5-21-10-20-30-1001", Online = false });
-            ShowSection(form, "Computers");
-            form.Show();
-            Application.DoEvents();
-            Invoke(form, "BindClientsGrid");
-            var choose = Window.GetMethod("SelectClientRow", Instance);
-            var edit = (Button)Window.GetField("editClient", Instance).GetValue(form);
-            var history = (Button)Window.GetField("clientHistory", Instance).GetValue(form);
-            var connect = (Button)Window.GetField("connectButton", Instance).GetValue(form);
-
-            connect.Enabled = false;
-            choose.Invoke(form, new object[] { "old-profile" });
-            ClickAndReadNotice(form, edit, "DistControl", "В регистрации нет SID");
-
-            var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
             try
             {
-                string endpoint = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
-                apiField.FieldType.GetField("ServerUrl").SetValue(api, endpoint);
-                apiField.SetValue(form, api);
-                var received = ServePolicyResponse(listener, "[]");
-                choose.Invoke(form, new object[] { "offline-profile" });
-                ClickAndReadNotice(form, history, "История доступов", "Сервер пока не получил резервную копию");
-                if (!received.Wait(3000) || received.Result != "GET /api/v1/admin/clients/offline-profile/policy-history HTTP/1.1")
-                    throw new Exception("The history button must request server history for the selected offline profile.");
-                if (connect.Enabled)
-                    throw new Exception("Reading profile history must not release an unrelated operation's controls.");
+                Window.GetField("settingsPath", Instance).SetValue(form, path);
+                var apiField = Window.GetField("api", Instance);
+                object api = Activator.CreateInstance(apiField.FieldType, true);
+                var clients = (List<ClientSummary>)Window.GetField("clients", Instance).GetValue(form);
+                var grid = (DataGridView)Window.GetField("clientsGrid", Instance).GetValue(form);
+                grid.BindingContext = new BindingContext();
+                clients.Add(new ClientSummary { Id = "old-profile", MachineName = "PC1", UserName = "legacy" });
+                clients.Add(new ClientSummary { Id = "offline-profile", MachineName = "PC2", UserName = @"LAB\alice",
+                    ProfileSid = "S-1-5-21-10-20-30-1001", Online = false });
+                ShowSection(form, "Computers");
+                form.Show();
+                Application.DoEvents();
+                Invoke(form, "BindClientsGrid");
+                var choose = Window.GetMethod("SelectClientRow", Instance);
+                var edit = (Button)Window.GetField("editClient", Instance).GetValue(form);
+                var history = (Button)Window.GetField("clientHistory", Instance).GetValue(form);
+                var connect = (Button)Window.GetField("connectButton", Instance).GetValue(form);
 
-                var payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new PolicyResponse
+                connect.Enabled = false;
+                choose.Invoke(form, new object[] { "old-profile" });
+                ClickAndReadNotice(form, edit, "DistControl", "В регистрации нет SID");
+
+                var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                try
                 {
-                    ProfileSid = "S-1-5-21-10-20-30-1001",
-                    Revision = "test",
-                    PolicyJson = @"{""userAssignments"":[{""users"":[""LAB\\alice""],""allowedDevices"":[{""nickname"":""Token A""}]},
-                        {""users"":[""OTHER\\alice""],""allowedDevices"":[{""nickname"":""Token B""}]}]}"
-                });
-                received = ServePolicyResponse(listener, payload);
-                bool displayed = false;
-                bool ownsRows = false;
-                var elapsed = Stopwatch.StartNew();
-                using (var timer = new Timer { Interval = 30 })
-                {
-                    timer.Tick += delegate
+                    string endpoint = "http://127.0.0.1:" + ((IPEndPoint)listener.LocalEndpoint).Port;
+                    apiField.FieldType.GetField("ServerUrl").SetValue(api, endpoint);
+                    apiField.SetValue(form, api);
+                    var received = ServePolicyResponse(listener, "[]");
+                    choose.Invoke(form, new object[] { "offline-profile" });
+                    ClickAndReadNotice(form, history, "История доступов", "Сервер пока не получил резервную копию");
+                    if (!received.Wait(3000) || received.Result != "GET /api/v1/admin/clients/offline-profile/policy-history HTTP/1.1")
+                        throw new Exception("The history button must request server history for the selected offline profile.");
+                    if (connect.Enabled)
+                        throw new Exception("Reading profile history must not release an unrelated operation's controls.");
+
+                    var payload = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new PolicyResponse
                     {
-                        var preview = Application.OpenForms.Cast<Form>().FirstOrDefault(window =>
-                            window.Text.StartsWith("Доступы на сервере · PC2", StringComparison.Ordinal));
-                        if (preview == null || !preview.IsHandleCreated || !preview.Visible || displayed) return;
-                        var rows = preview.Controls.OfType<DataGridView>().Single().Rows;
-                        ownsRows = rows.Count == 1 && Convert.ToString(rows[0].Cells[0].Value) == "Token A";
-                        displayed = true;
-                        preview.BeginInvoke((Action)preview.Close);
-                    };
-                    timer.Start();
-                    edit.PerformClick();
-                    while (!displayed && elapsed.Elapsed.TotalSeconds < 8)
+                        ProfileSid = "S-1-5-21-10-20-30-1001",
+                        Revision = "test",
+                        PolicyJson = @"{""userAssignments"":[{""users"":[""LAB\\alice""],""allowedDevices"":[{""nickname"":""Token A""}]},
+                            {""users"":[""OTHER\\alice""],""allowedDevices"":[{""nickname"":""Token B""}]}]}"
+                    });
+                    received = ServePolicyResponse(listener, payload);
+                    bool displayed = false;
+                    bool ownsRows = false;
+                    var elapsed = Stopwatch.StartNew();
+                    using (var timer = new Timer { Interval = 30 })
+                    {
+                        timer.Tick += delegate
+                        {
+                            var preview = Application.OpenForms.Cast<Form>().FirstOrDefault(window =>
+                                window.Text.StartsWith("Доступы на сервере · PC2", StringComparison.Ordinal));
+                            if (preview == null || !preview.IsHandleCreated || !preview.Visible || displayed) return;
+                            var rows = preview.Controls.OfType<DataGridView>().Single().Rows;
+                            ownsRows = rows.Count == 1 && Convert.ToString(rows[0].Cells[0].Value) == "Token A";
+                            displayed = true;
+                            preview.BeginInvoke((Action)preview.Close);
+                        };
+                        timer.Start();
+                        edit.PerformClick();
+                        while (!displayed && elapsed.Elapsed.TotalSeconds < 8)
+                        {
+                            Application.DoEvents();
+                            System.Threading.Thread.Sleep(15);
+                        }
+                    }
+                    if (!displayed || !ownsRows || !received.Wait(3000) ||
+                        received.Result != "GET /api/v1/admin/clients/offline-profile/policy HTTP/1.1")
+                        throw new Exception("An offline profile must display only its own direct assignments from the server.");
+
+                    var journal = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new[] { new CentralLogRecord
+                    {
+                        FileName = "audit-test.csv",
+                        Text = "2026-12-25 09:00:00,alice,PC2,USE,hub.1,Token A,model,OK,test"
+                    }});
+                    received = ServePolicyResponse(listener, journal);
+                    var source = (ComboBox)Window.GetField("historySource", Instance).GetValue(form);
+                    source.SelectedIndex = 1;
+                    Window.GetMethod("SetJournalProfiles", Instance).Invoke(form, new object[] { new[] { "offline-profile" } });
+                    Window.GetMethod("ShowTokenView", Instance).Invoke(form, new[] { Window.GetField("historyPage", Instance).GetValue(form) });
+                    var journalGrid = (DataGridView)Window.GetField("logsGrid", Instance).GetValue(form);
+                    elapsed.Restart();
+                    while (journalGrid.Rows.Count == 0 && elapsed.Elapsed.TotalSeconds < 8)
                     {
                         Application.DoEvents();
                         System.Threading.Thread.Sleep(15);
                     }
+                    if (journalGrid.Rows.Count != 1 || !received.Wait(3000) ||
+                        received.Result != "GET /api/v1/admin/logs?clientId=offline-profile&limit=5000 HTTP/1.1")
+                        throw new Exception("Opening the agent journal should load records for the selected profile automatically.");
                 }
-                if (!displayed || !ownsRows || !received.Wait(3000) ||
-                    received.Result != "GET /api/v1/admin/clients/offline-profile/policy HTTP/1.1")
-                    throw new Exception("An offline profile must display only its own direct assignments from the server.");
-
-                var journal = new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(new[] { new CentralLogRecord
-                {
-                    FileName = "audit-test.csv",
-                    Text = "2026-12-25 09:00:00,alice,PC2,USE,hub.1,Token A,model,OK,test"
-                }});
-                received = ServePolicyResponse(listener, journal);
-                var source = (ComboBox)Window.GetField("historySource", Instance).GetValue(form);
-                source.SelectedIndex = 1;
-                Window.GetMethod("SetJournalProfiles", Instance).Invoke(form, new object[] { new[] { "offline-profile" } });
-                Window.GetMethod("ShowTokenView", Instance).Invoke(form, new[] { Window.GetField("historyPage", Instance).GetValue(form) });
-                var journalGrid = (DataGridView)Window.GetField("logsGrid", Instance).GetValue(form);
-                elapsed.Restart();
-                while (journalGrid.Rows.Count == 0 && elapsed.Elapsed.TotalSeconds < 8)
-                {
-                    Application.DoEvents();
-                    System.Threading.Thread.Sleep(15);
-                }
-                if (journalGrid.Rows.Count != 1 || !received.Wait(3000) ||
-                    received.Result != "GET /api/v1/admin/logs?clientId=offline-profile&limit=5000 HTTP/1.1")
-                    throw new Exception("Opening the agent journal should load records for the selected profile automatically.");
+                finally { listener.Stop(); }
             }
-            finally { listener.Stop(); }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                throw;
+            }
         }
     }
 
