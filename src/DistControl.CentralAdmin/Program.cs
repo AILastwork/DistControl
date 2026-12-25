@@ -1785,22 +1785,21 @@ namespace DistControl.CentralAdmin
                     ResolveEmployeeNames(built);
                     return built.OrderByDescending(session => session.Disconnected ?? session.Connected).ToList();
                 });
-                if (IsDisposed || source != api) return;
-                logSessions = sessions;
-                loadedLogProfiles = new HashSet<string>(targets.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
-                FilterHistory();
+                if (!IsDisposed && source == api)
+                {
+                    logSessions = sessions;
+                    loadedLogProfiles = new HashSet<string>(targets.Select(c => c.Id), StringComparer.OrdinalIgnoreCase);
+                    FilterHistory();
+                }
             }
             catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
             finally
             {
                 historyLoading = false;
-                if (!IsDisposed)
-                {
-                    UpdateHistoryReport();
-                    if (!AgentJournalSelected || scope != journalProfiles || source != api)
-                        await LoadMissingHistoryAsync();
-                }
+                if (!IsDisposed) UpdateHistoryReport();
             }
+            if (!IsDisposed && (!AgentJournalSelected || scope != journalProfiles || source != api))
+                await LoadMissingHistoryAsync();
         }
 
         private static List<TokenSession> BuildTokenSessions(List<CentralLogRecord> records, string computer)

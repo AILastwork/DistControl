@@ -127,21 +127,20 @@ namespace DistControl.CentralAdmin
             {
                 var profiles = clients.ToDictionary(c => c.Id);
                 var rows = await Task.Run(() => ReadHistory(source, profiles));
-                if (IsDisposed || source != api) return;
-                historyRows = rows;
-                loadedSessionHistory = true;
-                FilterHistory();
+                if (!IsDisposed && source == api)
+                {
+                    historyRows = rows;
+                    loadedSessionHistory = true;
+                    FilterHistory();
+                }
             }
             catch (Exception error) { if (!IsDisposed && source == api) ShowError(error); }
             finally
             {
                 historyLoading = false;
-                if (!IsDisposed)
-                {
-                    UpdateHistoryReport();
-                    if (AgentJournalSelected || source != api) await LoadMissingHistoryAsync();
-                }
+                if (!IsDisposed) UpdateHistoryReport();
             }
+            if (!IsDisposed && (AgentJournalSelected || source != api)) await LoadMissingHistoryAsync();
         }
 
         private bool MatchesUsageFilter(string clientId, DateTime? date, params string[] values)
